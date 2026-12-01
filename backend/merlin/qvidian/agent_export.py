@@ -1,10 +1,10 @@
 """Export de la bibliothèque Qvidian vers un dossier lu par un agent (Copilot M365 : dossier SharePoint synchronisé).
 
 Deux modes :
-- « texts » (défaut) : un fichier Word par texte, rangé par dossier Qvidian de premier niveau. Un dossier SharePoint
-  compte pour une seule source de l'agent ; la recherche tombe sur le texte exact et son identifiant.
-- « bundles » : 20 fichiers Word au plus (un par thème), chaque texte sous son propre titre. Pour un agent limité à
-  20 fichiers.
+- « bundles » (défaut) : 20 fichiers Word au plus, de tailles voisines, par thème (gros thème coupé en plusieurs
+  fichiers, petits thèmes réunis), chaque texte sous son propre titre. Pour un agent limité à 20 fichiers.
+- « texts » : un fichier Word par texte, rangé par dossier Qvidian de premier niveau (si l'agent accepte un dossier
+  entier comme une seule source).
 Chaque texte porte en tête ses métadonnées (identifiant, statut, dates, niveau, fonds, utilisations) et les questions
 de RFI auxquelles il a déjà répondu : c'est ce qui fait retrouver le bon texte à partir d'une question de client.
 
@@ -129,16 +129,41 @@ def _plan_texts(entries: list[tuple[dict, dict]]) -> dict[str, dict[str, Any]]:
 
 
 def _plan_bundles(entries: list[tuple[dict, dict]], themes: dict[int, str]) -> dict[str, dict[str, Any]]:
-    """20 fichiers au plus : un par thème ; les plus petits thèmes sont regroupés dans « Autres thèmes »."""
-    groups: dict[str, list[dict]] = {}
+    """20 fichiers Word au plus, de tailles voisines : les textes sont regroupés par thème ; un gros thème est coupé
+    en plusieurs fichiers (textes d'un même dossier Qvidian gardés ensemble), les petits thèmes sont réunis dans
+    « Autres thèmes ». Des fichiers équilibrés sont mieux fouillés par l'agent qu'un énorme fichier et dix-neuf petits."""
+    groups: dict[str, list[tuple[dict, dict]]] = {}
     for c, e in entries:
-        groups.setdefault(themes.get(c["id"]) or "Divers", []).append(e)
-    names = sorted(groups, key=lambda n: -len(groups[n]))
-    if len(names) > MAX_BUNDLES:
-        rest = [e for n in names[MAX_BUNDLES - 1:] for e in groups.pop(n)]
-        groups["Autres thèmes"] = groups.get("Autres thèmes", []) + rest
-    return {f"Qvidian - {_safe(name, 60)}.docx": {"entries": sorted(items, key=lambda e: e["id"]), "title": f"Réponses types Qvidian — {name}"}
-            for name, items in groups.items()}
+        groups.setdefault(themes.get(c["id"]) or "Divers", []).append((c, e))
+    size = lambda items: sum(len(e["text"]) + 400 for _, e in items)  # noqa: E731
+    total = max(1, sum(size(g) for g in groups.values()))
+    floor = total / MAX_BUNDLES / 4  # un thème plus petit qu'un quart de fichier moyen ne mérite pas son fichier
+    small = [n for n in groups if n != "Autres thèmes" and size(groups[n]) < floor]
+    while len(groups) > MAX_BUNDLES or (len(small) > 1):
+        if not small:
+            small = [min((n for n in groups if n != "Autres thèmes"), key=lambda n: size(groups[n]))]
+        name = small.pop()
+        groups.setdefault("Autres thèmes", []).extend(groups.pop(name))
+    parts = {name: 1 for name in groups}
+    while sum(parts.values()) < MAX_BUNDLES:  # les fichiers restants vont aux thèmes les plus lourds
+        name = max(groups, key=lambda n: size(groups[n]) / parts[n])
+        if size(groups[name]) / parts[name] <= total / MAX_BUNDLES or len(groups[name]) <= parts[name]:
+            break
+        parts[name] += 1
+    plan: dict[str, dict[str, Any]] = {}
+    for name, items in groups.items():
+        items.sort(key=lambda ce: ((ce[0].get("folder_path") or "").lower(), ce[0]["id"]))
+        k, target, chunks, current = parts[name], size(items) / parts[name], [[]], 0
+        for c, e in items:
+            if current >= target and len(chunks) < k:
+                chunks.append([])
+                current = 0
+            chunks[-1].append(e)
+            current += len(e["text"]) + 400
+        for i, chunk in enumerate(chunks, 1):
+            suffix = f" ({i} sur {len(chunks)})" if len(chunks) > 1 else ""
+            plan[f"Qvidian - {_safe(name, 60)}{suffix}.docx"] = {"entries": chunk, "title": f"Réponses types Qvidian — {name}{suffix}"}
+    return plan
 
 
 def _load_manifest(folder: Path) -> dict[str, Any]:
@@ -149,7 +174,7 @@ def _load_manifest(folder: Path) -> dict[str, Any]:
         return {}
 
 
-def export(contents: list[dict[str, Any]], folder: Path, source: str, mode: str = "texts", include_expired: bool = True,
+def export(contents: list[dict[str, Any]], folder: Path, source: str, mode: str = "bundles", include_expired: bool = True,
            history: dict[int, dict[str, Any]] | None = None, today: str | None = None) -> dict[str, Any]:
     """Écrit (ou met à jour) le dossier de l'agent. Renvoie le bilan : écrits, inchangés, retirés."""
     from docx import Document
@@ -215,7 +240,7 @@ def export(contents: list[dict[str, Any]], folder: Path, source: str, mode: str 
 class AgentExportConfig:
     """Réglages mémorisés sur le poste (data/qvidian/agent_export.json, jamais committé)."""
 
-    DEFAULT = {"path": "", "mode": "texts", "include_expired": True, "auto": True, "last": None, "error": None}
+    DEFAULT = {"path": "", "mode": "bundles", "include_expired": True, "auto": True, "last": None, "error": None}
 
     def __init__(self, path: Path):
         self.path = path

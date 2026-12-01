@@ -20,7 +20,7 @@ export function AgentView() {
   const [state, setState] = useState<AgentExportState | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const [path, setPath] = useState('')
-  const [mode, setMode] = useState<'texts' | 'bundles'>('texts')
+  const [mode, setMode] = useState<'texts' | 'bundles'>('bundles')
   const [expired, setExpired] = useState(true)
   const [auto, setAuto] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -60,7 +60,7 @@ export function AgentView() {
         </label>
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-1 text-sm font-semibold">{A.mode}</legend>
-          {([['texts', A.modeTexts, A.modeTextsHint], ['bundles', A.modeBundles(state.max_bundles), A.modeBundlesHint]] as const).map(([value, label, hint]) => (
+          {([['bundles', A.modeBundles(state.max_bundles), A.modeBundlesHint], ['texts', A.modeTexts, A.modeTextsHint]] as const).map(([value, label, hint]) => (
             <label key={value} className="flex cursor-pointer items-start gap-3 rounded-md border border-line p-3">
               <input type="radio" name="agent-mode" className="mt-1" checked={mode === value} onChange={() => setMode(value)} />
               <span><span className="block text-sm font-semibold">{label}</span><span className="block text-xs text-fg-3">{hint}</span></span>
