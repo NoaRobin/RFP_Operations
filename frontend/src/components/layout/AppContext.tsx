@@ -43,6 +43,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // Connexion automatique à Fabric, lancée par la page une fois affichée (jamais pendant le démarrage du serveur)
+  useEffect(() => {
+    if (!fabric || fabric.state !== 'disconnected' || fabric.mode !== 'mock' || !fabric.known) return
+    try {
+      if (sessionStorage.getItem('rfp-fabric-auto')) return
+      sessionStorage.setItem('rfp-fabric-auto', '1')
+    } catch { /* stockage indisponible : on tente une fois quand même */ }
+    api.fabric.retry().then(setFabric).catch(() => undefined)
+  }, [fabric])
+
   // Connexion automatique à Fabric au lancement : suivi rapproché, puis la page est rechargée sur les vraies données.
   const wasConnecting = useRef(false)
   useEffect(() => {

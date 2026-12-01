@@ -65,7 +65,8 @@ def _warm_qvidian(state) -> None:
 
 
 def _auto_fabric(state) -> None:
-    """Fabric branché tout seul au lancement quand l'adresse est connue (jamais en démo forcée ni en test)."""
+    """Non appelé au démarrage : la fenêtre Microsoft pourrait figer le serveur avant l'ouverture de la page.
+    La connexion automatique est lancée par la page elle-même, une fois affichée (POST /api/fabric/retry)."""
     import os
 
     if state.settings.data_mode != "auto" or os.environ.get("MERLIN_WARMUP", "1") == "0" or os.environ.get("PYTEST_CURRENT_TEST"):
@@ -80,7 +81,6 @@ async def lifespan(app: FastAPI):
     state = create_state()
     set_state(state)
     state.scheduler.start()
-    _auto_fabric(state)
     _warm_qvidian(state)
     log.info("RFP pas envie de travailler : prêt — mode données : %s — %d automatisation(s)", state.data.mode, len(state.registry.plugins))
     yield
