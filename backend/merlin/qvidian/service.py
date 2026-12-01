@@ -266,7 +266,8 @@ class QvidianService:
                 wanted = "delta" if kind == "auto" and snap.meta().get("synced_at") and not snap.empty else ("full" if kind == "auto" else kind)
                 result = sync(client, snap, mode, progress, workers=self.settings.concurrency, mode=wanted)
                 self.rebuild_history(snap, background=True)  # liens anciens RFI ↔ textes, puis index de recherche
-                if self.agent_export.load().get("auto") and self.agent_export.load().get("path"):
+                cfg_agent = self.agent_export.load()
+                if cfg_agent.get("auto") and (cfg_agent.get("path") or cfg_agent.get("skill_path")):
                     self.sync_state.update(message="Mise à jour du dossier de l'agent")
                     result["agent_export"] = self.export_for_agent(snap=snap, mode_name=mode)
                 self.sync_state.update(running=False, result=result, message="Synchronisation terminée")
@@ -284,14 +285,18 @@ class QvidianService:
         cfg = self.agent_export.load()
         mode_name = mode_name or self.mode
         snap = snap or self.snapshot(mode_name)
+        source = "demo" if mode_name != "qvidian" else "qvidian"
         try:
-            if not cfg["path"]:
+            if not cfg["path"] and not cfg["skill_path"]:
                 raise ValueError("Aucun dossier choisi.")
             history = History(self._history_path(snap)).by_content() if self._history_path(snap).exists() else {}
-            last = agent_export(snap.all(), Path(cfg["path"]), "demo" if mode_name != "qvidian" else "qvidian", cfg["mode"],
-                                bool(cfg["include_expired"]), history)
-            self.agent_export.save({"last": last, "error": None})
-            return last
+            saved: dict[str, Any] = {"error": None}
+            if cfg["path"]:
+                saved["last"] = agent_export(snap.all(), Path(cfg["path"]), source, cfg["mode"], bool(cfg["include_expired"]), history)
+            if cfg["skill_path"]:
+                saved["last_skill"] = agent_export(snap.all(), Path(cfg["skill_path"]), source, "skill", bool(cfg["include_expired"]), history)
+            self.agent_export.save(saved)
+            return saved.get("last") or saved.get("last_skill") or {}
         except Exception as error:  # noqa: BLE001 - dossier absent, fichier ouvert… : dit à l'écran, ne bloque pas la synchro
             message = str(error)[:300] or type(error).__name__
             self.agent_export.save({"error": message})

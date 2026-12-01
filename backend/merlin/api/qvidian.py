@@ -424,7 +424,8 @@ def ai_export(body: IdsRequest, s: AppState = Depends(state)):
 
 class AgentExportBody(BaseModel):
     path: str = Field("", max_length=600)
-    mode: str = Field("skill", pattern="^(texts|bundles|skill)$")
+    mode: str = Field("bundles", pattern="^(texts|bundles)$")
+    skill_path: str = Field("", max_length=600)
     include_expired: bool = True
     auto: bool = True
     run: bool = True
@@ -451,9 +452,12 @@ def agent_export_post(body: AgentExportBody, s: AppState = Depends(state)) -> di
     path = body.path.strip().strip('"')
     if path and not _Path(path).is_dir():
         raise bad_request("Ce dossier n'existe pas sur ce poste.", "Collez le chemin du dossier SharePoint synchronisé (clic droit dans l'Explorateur, « Copier en tant que chemin »).")
+    skill_path = body.skill_path.strip().strip('"')
+    if skill_path and not _Path(skill_path).is_dir():
+        raise bad_request("Le dossier des skills n'existe pas sur ce poste.", "Collez le chemin du dossier où se trouvent les zips des skills.")
     svc = service(s)
-    svc.agent_export.save({"path": path, "mode": body.mode, "include_expired": body.include_expired, "auto": body.auto})
-    if body.run and path:
+    svc.agent_export.save({"path": path, "mode": body.mode, "skill_path": skill_path, "include_expired": body.include_expired, "auto": body.auto})
+    if body.run and (path or skill_path):
         svc.export_for_agent()
     return _agent_export_state(s)
 

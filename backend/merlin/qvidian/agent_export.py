@@ -43,7 +43,9 @@ Règles :
 5. Respecte le niveau : un texte « fonds » ou « part » ne vaut que pour le fonds ou la part cités dans sa fiche ; ne \
 l'applique jamais à un autre fonds.
 6. Réponds dans la langue de la question. Reprends le texte tel quel quand il convient ; sinon dis ce que tu as adapté.
-7. Les chiffres (encours, performances, effectifs) datent de la dernière modification du texte : rappelle de les vérifier."""
+7. Les chiffres (encours, performances, effectifs) datent de la dernière modification du texte : rappelle de les vérifier.
+8. Ces fichiers SharePoint sont la bibliothèque du jour. Si un skill ou un autre fichier donne pour le même identifiant \
+un texte plus ancien (« Dernière modification » antérieure), c'est le texte de ces fichiers qui fait foi."""
 
 
 def _safe(name: str, limit: int) -> str:
@@ -407,14 +409,18 @@ def export(contents: list[dict[str, Any]], folder: Path, source: str, mode: str 
 class AgentExportConfig:
     """Réglages mémorisés sur le poste (data/qvidian/agent_export.json, jamais committé)."""
 
-    DEFAULT = {"path": "", "mode": "skill", "include_expired": True, "auto": True, "last": None, "error": None}
+    DEFAULT = {"path": "", "mode": "bundles", "skill_path": "", "include_expired": True, "auto": True, "last": None,
+               "last_skill": None, "error": None}
 
     def __init__(self, path: Path):
         self.path = path
 
     def load(self) -> dict[str, Any]:
         try:
-            return {**self.DEFAULT, **json.loads(self.path.read_text(encoding="utf-8"))}
+            data = {**self.DEFAULT, **json.loads(self.path.read_text(encoding="utf-8"))}
+            if data["mode"] == "skill":  # ancien réglage : le dossier des zips devient le réglage avancé
+                data.update(skill_path=data["skill_path"] or data["path"], path="", mode="bundles")
+            return data
         except (OSError, ValueError):
             return dict(self.DEFAULT)
 

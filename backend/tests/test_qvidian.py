@@ -559,6 +559,11 @@ def test_agent_export_api_remembers_folder_and_runs_after_sync(client, tmp_path)
     assert out["error"] is None, out["error"]
     assert out["last"]["written"] > 0 and "Identifiant Qvidian" in out["instructions"]
     assert client.get("/api/qvidian/agent-export").json()["path"] == str(folder)
+    assert out["last"]["mode"] == "bundles" and 1 <= len(list(folder.glob("*.docx"))) <= 20  # défaut : 20 Word au plus
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    both = client.post("/api/qvidian/agent-export", json={"path": str(folder), "skill_path": str(skills)}).json()
+    assert both["error"] is None and both["last_skill"]["mode"] == "skill" and (skills / "bibliotheque.json.gz").exists()
     client.post("/api/qvidian/agent-export", json={"path": "", "run": False})  # ne laisse pas d'export automatique aux autres tests
 
 
