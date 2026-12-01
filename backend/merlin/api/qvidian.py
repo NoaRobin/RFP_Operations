@@ -424,7 +424,7 @@ def ai_export(body: IdsRequest, s: AppState = Depends(state)):
 
 class AgentExportBody(BaseModel):
     path: str = Field("", max_length=600)
-    mode: str = Field("bundles", pattern="^(texts|bundles)$")
+    mode: str = Field("skill", pattern="^(texts|bundles|skill)$")
     include_expired: bool = True
     auto: bool = True
     run: bool = True

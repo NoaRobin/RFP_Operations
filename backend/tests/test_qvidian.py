@@ -560,3 +560,50 @@ def test_agent_export_api_remembers_folder_and_runs_after_sync(client, tmp_path)
     assert out["last"]["written"] > 0 and "Identifiant Qvidian" in out["instructions"]
     assert client.get("/api/qvidian/agent-export").json()["path"] == str(folder)
     client.post("/api/qvidian/agent-export", json={"path": "", "run": False})  # ne laisse pas d'export automatique aux autres tests
+
+
+def test_agent_skill_library_is_refreshed_inside_the_skill_zips(tmp_path, demo_snapshot):
+    """Skills de l'agent (zip avec scripts Python + donnees/bibliotheque.json.gz) : le fichier de données est remis à
+    jour au format existant, le reste du zip ne bouge pas, l'original est sauvegardé une fois."""
+    import gzip
+    import json
+    import zipfile
+
+    from merlin.qvidian.agent_export import export
+
+    contents = [c for c in demo_snapshot.all() if c.get("enabled", True)]
+    base = [{"id": c["id"], "titre": c["title"], "fonds": "", "part": "", "langue": "FR" if "fr" in (c.get("language") or "").lower() else "EN",
+             "theme": "Thème maison", "fichier": "export fictif.docx", "maj": "06/11/2026", "utilisations": 1, "archive": False,
+             "alertes": ["à vérifier"], "questions_clients": ["Ancienne question fictive ?"], "texte": c["text"], "champ_maison": "gardé"}
+            for c in contents[:-2]]
+    base.append({**base[0], "id": 999001, "titre": "Fiche supprimée de Qvidian"})
+    folder = tmp_path / "skills"
+    folder.mkdir()
+    for name in ("reponse-rfp-qvidian", "pilotage-bibliotheque"):
+        with zipfile.ZipFile(folder / f"{name}.zip", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr(f"{name}/SKILL.md", "# skill fictif")
+            z.writestr(f"{name}/scripts/rechercher.py", "print('ok')")
+            z.writestr(f"{name}/donnees/bibliotheque.json.gz", gzip.compress(json.dumps(base).encode("utf-8")))
+    changed = [dict(c) for c in contents]
+    changed[0]["text"] = "Texte fictif mis à jour dans Qvidian."
+    history = {changed[1]["id"]: {"questions": ["Nouvelle question fictive de client ?"], "files": 1, "last": "2026-11-20"}}
+
+    out = export(changed, folder, "demo", mode="skill", history=history, today="2026-12-01")
+    assert out["files"] == 2 and out["written"] == 2 and out["added"] == 2 and out["updated"] == 1 and out["removed"] == 1
+    for name in ("reponse-rfp-qvidian", "pilotage-bibliotheque"):
+        with zipfile.ZipFile(folder / f"{name}.zip") as z:
+            assert z.read(f"{name}/SKILL.md") == b"# skill fictif" and z.read(f"{name}/scripts/rechercher.py") == b"print('ok')"
+            records = {r["id"]: r for r in json.loads(gzip.decompress(z.read(f"{name}/donnees/bibliotheque.json.gz")))}
+        assert (folder / "sauvegarde" / f"{name}.zip").exists()
+    assert 999001 not in records and len(records) == len(contents)
+    first, second, new = records[changed[0]["id"]], records[changed[1]["id"]], records[contents[-1]["id"]]
+    assert first["texte"] == "Texte fictif mis à jour dans Qvidian." and first["alertes"] == [] and first["maj"].count("/") == 2
+    assert first["champ_maison"] == "gardé" and first["theme"] == "Thème maison"  # conventions et champs du fichier conservés
+    assert second["alertes"] == ["à vérifier"] and second["questions_clients"] == ["Ancienne question fictive ?", "Nouvelle question fictive de client ?"]
+    assert set(new) == set(first) and new["langue"] in {"FR", "EN"} and new["texte"] == contents[-1]["text"].strip()
+
+    assert export(changed, folder, "demo", mode="skill", history=history, today="2026-12-01")["written"] == 0  # rien de neuf : zips intacts
+    import pytest as _pytest
+
+    with _pytest.raises(ValueError, match="disparaîtraient"):  # instantané incomplet : on ne vide pas le skill
+        export(changed[:5], folder, "demo", mode="skill", today="2026-12-01")

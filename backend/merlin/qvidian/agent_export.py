@@ -28,7 +28,7 @@ from .levels import FundNames, classify, fund_folders
 MANIFEST = "_merlin_export.json"
 FORMAT = 1  # à augmenter si la présentation des fichiers change (tout est alors réécrit)
 MAX_BUNDLES = 20
-MODES = {"texts", "bundles"}
+MODES = {"texts", "bundles", "skill"}
 
 INSTRUCTIONS = """Tu es l'assistant de l'équipe RFP. Tes connaissances sont les réponses types de la bibliothèque Qvidian, \
 tenues à jour automatiquement.
@@ -166,6 +166,171 @@ def _plan_bundles(entries: list[tuple[dict, dict]], themes: dict[int, str]) -> d
     return plan
 
 
+# ============================================================== mode « skill » : bibliotheque.json.gz des skills de l'agent
+SKILL_DATA = "donnees/bibliotheque.json.gz"
+SKILL_FIELDS = ["id", "titre", "fonds", "part", "langue", "theme", "fichier", "maj", "utilisations", "archive", "alertes", "questions_clients", "texte"]
+MAX_DROP = 0.2  # au-delà de 20 % de fiches retirées d'un coup, l'export refuse (instantané incomplet, démo, mauvais dossier)
+_LANG = {"fr": "FR", "en": "EN", "an": "EN", "it": "IT", "es": "ES", "de": "DE", "al": "DE"}
+
+
+def _squash(text: Any) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _gz_json(records: list[dict[str, Any]]) -> bytes:
+    import gzip
+    import io
+
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as z:  # mtime fixe : même contenu, mêmes octets
+        z.write(json.dumps(records, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return buf.getvalue()
+
+
+def _read_gz_json(raw: bytes) -> list[dict[str, Any]]:
+    import gzip
+
+    data = json.loads(gzip.decompress(raw).decode("utf-8"))
+    if not isinstance(data, list) or any(not isinstance(r, dict) or not isinstance(r.get("id"), int) for r in data):
+        raise ValueError("bibliotheque.json.gz : une liste de fiches avec un « id » entier est attendue.")
+    return data
+
+
+def _skill_targets(folder: Path) -> list[dict[str, Any]]:
+    """Skills trouvés dans le dossier : zips contenant …/donnees/bibliotheque.json.gz, ou dossiers de skill décompressés."""
+    import zipfile
+
+    found = []
+    for z in sorted(folder.glob("*.zip")):
+        try:
+            with zipfile.ZipFile(z) as zf:
+                entry = next((n for n in zf.namelist() if n.replace("\\", "/").endswith(SKILL_DATA)), None)
+                if entry:
+                    found.append({"kind": "zip", "path": z, "entry": entry, "raw": zf.read(entry)})
+        except (zipfile.BadZipFile, OSError):
+            continue
+    for f in sorted(folder.rglob("bibliotheque.json.gz")):
+        if f.parent.name == "donnees" and "sauvegarde" not in f.parts:
+            found.append({"kind": "file", "path": f, "raw": f.read_bytes()})
+    return found
+
+
+def _learn(pairs: list[tuple[str, str]]) -> dict[str, str]:
+    """Valeur de l'app → valeur la plus fréquente du fichier existant (ses conventions priment : « FR », noms de thèmes…)."""
+    counts: dict[str, dict[str, int]] = {}
+    for mine, theirs in pairs:
+        if mine:
+            counts.setdefault(mine, {})[theirs] = counts.setdefault(mine, {}).get(theirs, 0) + 1
+    return {mine: max(seen, key=seen.get) for mine, seen in counts.items()}
+
+
+def _date_like(sample: str, iso: str) -> str:
+    """Date ISO de l'app écrite comme dans le fichier existant (jj/mm/aaaa ou aaaa-mm-jj)."""
+    if not iso:
+        return ""
+    if re.fullmatch(r"\d{2}/\d{2}/\d{4}.*", sample or ""):
+        return f"{iso[8:10]}/{iso[5:7]}/{iso[:4]}"
+    return iso[:10]
+
+
+def export_skill(contents: list[dict[str, Any]], folder: Path, source: str, include_expired: bool = True,
+                 history: dict[int, dict[str, Any]] | None = None, today: str | None = None, force: bool = False) -> dict[str, Any]:
+    """Met à jour donnees/bibliotheque.json.gz dans chaque skill du dossier (zips ou dossiers), au format existant.
+
+    Le fichier actuel sert de modèle : champs inconnus conservés, conventions apprises sur les fiches communes (langue,
+    thème, fonds, fichier, format de date). Fiche inchangée : gardée telle quelle (seules les utilisations et les
+    questions clients bougent). Fiche modifiée dans Qvidian : texte, titre, date mis à jour, alertes vidées (elles
+    portaient sur l'ancien texte). Fiche absente de Qvidian : retirée. Les zips d'origine sont sauvegardés une fois."""
+    import zipfile
+
+    folder = Path(folder)
+    if not folder.is_dir():
+        raise FileNotFoundError(f"Dossier introuvable : {folder}")
+    today = today or date.today().isoformat()
+    history = history or {}
+    targets = _skill_targets(folder)
+    base = _read_gz_json(targets[0]["raw"]) if targets else []
+    old = {r["id"]: r for r in base}
+    kept = [c for c in contents if include_expired or not _is_expired(c, today)]
+    funds = FundNames(fund_folders([c.get("folder_path") or "" for c in contents]))
+    levels = {c["id"]: classify(c.get("title") or "", c.get("text") or "", c.get("folder_path") or "", funds, c.get("question") or "").public()
+              for c in kept}
+    mine = {c["id"]: {"langue": (c.get("language") or "").strip().lower(), "theme": (levels[c["id"]]["theme_labels"] or [""])[0],
+                      "fonds": (levels[c["id"]]["funds"] or [""])[0], "fichier": c.get("folder_path") or ""} for c in kept}
+    common = [i for i in mine if i in old]
+    maps = {f: _learn([(mine[i][f], str(old[i].get(f) or "")) for i in common]) for f in ("langue", "theme", "fonds", "fichier")}
+    date_sample = next((str(r.get("maj")) for r in base if r.get("maj")), "")
+    plain_questions = all(isinstance(q, str) for r in base for q in (r.get("questions_clients") or []))
+    extra = [k for k in (base[0] if base else {}) if k not in SKILL_FIELDS]
+
+    dropped = [i for i in old if i not in mine]
+    if base and len(dropped) > MAX_DROP * len(base) and not force:
+        raise ValueError(f"{len(dropped)} fiches sur {len(base)} disparaîtraient du skill : l'export est annulé. "
+                         "Vérifiez que Qvidian est connecté et synchronisé (pas la démonstration), et que le dossier est le bon.")
+
+    records, added, updated, same = [], 0, 0, 0
+    for c in kept:
+        i, m, prev = c["id"], mine[c["id"]], old.get(c["id"])
+        archived = (not c.get("enabled", True)) or _is_expired(c, today)
+        asked = [q for q in (history.get(i) or {}).get("questions", []) if isinstance(q, str) and q.strip()] if plain_questions else []
+        text = (c.get("text") or "").strip()
+        if prev is None:
+            added += 1
+            lang = maps["langue"].get(m["langue"]) or _LANG.get(m["langue"][:2], m["langue"].upper()[:2])
+            rec = {"id": i, "titre": (c.get("title") or "").strip(), "fonds": maps["fonds"].get(m["fonds"], m["fonds"]),
+                   "part": ", ".join(levels[i]["isins"]), "langue": lang, "theme": maps["theme"].get(m["theme"], m["theme"]),
+                   "fichier": maps["fichier"].get(m["fichier"], m["fichier"]), "maj": _date_like(date_sample, _day(c.get("modified"))),
+                   "utilisations": int(c.get("times_used") or 0), "archive": archived, "alertes": [], "questions_clients": asked[:12],
+                   "texte": text, **{k: (type(base[0][k])() if base else "") for k in extra}}
+        else:
+            rec = dict(prev)  # champs inconnus et conventions du fichier conservés
+            changed = _squash(prev.get("texte")) != _squash(text) and bool(text)
+            if changed:
+                updated += 1
+                rec.update(titre=(c.get("title") or "").strip() or prev.get("titre", ""), texte=text, alertes=[],
+                           maj=_date_like(date_sample, _day(c.get("modified"))) or prev.get("maj", ""), archive=archived)
+            else:
+                same += 1
+                rec["archive"] = bool(prev.get("archive")) or archived
+            rec["utilisations"] = max(int(prev.get("utilisations") or 0), int(c.get("times_used") or 0))
+            if plain_questions:
+                seen = {_squash(q).lower() for q in prev.get("questions_clients") or []}
+                rec["questions_clients"] = list(prev.get("questions_clients") or []) + [q for q in asked if _squash(q).lower() not in seen][:12]
+        records.append(rec)
+    records.sort(key=lambda r: r["id"])
+    payload = _gz_json(records)
+
+    written = 0
+    if not targets:  # premier export, aucun skill dans le dossier : le fichier seul, à placer dans donnees/
+        target = folder / "bibliotheque.json.gz"
+        if not target.exists() or target.read_bytes() != payload:
+            tmp = target.with_name("~bibliotheque.tmp")
+            tmp.write_bytes(payload)
+            os.replace(tmp, target)
+            written = 1
+    for t in targets:
+        if t["raw"] == payload:
+            continue
+        backup = folder / "sauvegarde" / t["path"].relative_to(folder)
+        if not backup.exists():  # l'original est gardé une fois, jamais écrasé ensuite
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            backup.write_bytes(t["path"].read_bytes())
+        tmp = t["path"].with_name(f"~{t['path'].stem[:40]}.tmp")
+        if t["kind"] == "file":
+            tmp.write_bytes(payload)
+        else:
+            with zipfile.ZipFile(t["path"]) as src, zipfile.ZipFile(tmp, "w") as dst:
+                for info in src.infolist():
+                    dst.writestr(info, payload if info.filename == t["entry"] else src.read(info.filename),
+                                 compress_type=zipfile.ZIP_STORED if info.filename == t["entry"] else info.compress_type)
+        os.replace(tmp, t["path"])
+        written += 1
+    return {"at": datetime.now().isoformat(timespec="seconds"), "mode": "skill", "source": source, "texts": len(records),
+            "files": len(targets), "written": written, "unchanged": same, "removed": len(dropped), "added": added, "updated": updated,
+            "expired": sum(1 for r in records if r.get("archive")), "skills": [t["path"].name if t["kind"] == "zip" else t["path"].parent.parent.name for t in targets],
+            "kept_fields": extra, "questions_added": plain_questions}
+
+
 def _load_manifest(folder: Path) -> dict[str, Any]:
     try:
         data = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
@@ -181,6 +346,8 @@ def export(contents: list[dict[str, Any]], folder: Path, source: str, mode: str 
 
     if mode not in MODES:
         raise ValueError(f"mode inconnu : {mode}")
+    if mode == "skill":
+        return export_skill(contents, folder, source, include_expired, history, today)
     folder = Path(folder)
     if not folder.is_dir():
         raise FileNotFoundError(f"Dossier introuvable : {folder}")
@@ -240,7 +407,7 @@ def export(contents: list[dict[str, Any]], folder: Path, source: str, mode: str 
 class AgentExportConfig:
     """Réglages mémorisés sur le poste (data/qvidian/agent_export.json, jamais committé)."""
 
-    DEFAULT = {"path": "", "mode": "bundles", "include_expired": True, "auto": True, "last": None, "error": None}
+    DEFAULT = {"path": "", "mode": "skill", "include_expired": True, "auto": True, "last": None, "error": None}
 
     def __init__(self, path: Path):
         self.path = path

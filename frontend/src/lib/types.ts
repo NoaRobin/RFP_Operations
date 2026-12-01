@@ -764,8 +764,8 @@ export interface QvidianBankItem { question: string; rfis: number; last: string;
 export interface QvidianBank { ready: boolean; total: number; items: QvidianBankItem[]; state?: { running: boolean; message: string } }
 
 /** Export de la bibliothèque Qvidian vers le dossier lu par l'agent Copilot. */
-export interface AgentExportResult { at: string; mode: string; source: string; texts: number; files: number; written: number; unchanged: number; removed: number; expired: number }
+export interface AgentExportResult { at: string; mode: string; source: string; texts: number; files: number; written: number; unchanged: number; removed: number; expired: number; added?: number; updated?: number; skills?: string[] }
 export interface AgentExportState {
-  path: string; mode: 'texts' | 'bundles'; include_expired: boolean; auto: boolean
+  path: string; mode: 'skill' | 'texts' | 'bundles'; include_expired: boolean; auto: boolean
   last: AgentExportResult | null; error: string | null; instructions: string; max_bundles: number; source: string
 }
