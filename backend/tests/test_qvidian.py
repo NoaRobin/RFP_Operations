@@ -721,3 +721,57 @@ def test_xp_sure_only_when_it_really_is_the_persons_experience(tmp_path):
     assert confidence("Viviane Lac a été économiste pendant 5 ans. En 2011, elle rejoint Société Générale.") == []
     assert confidence("Viviane Lac. L'équipe compte 22 ans d'expérience dans l'industrie.") == ["à vérifier"]
     assert confidence("Viviane Lac a plus de 10 ans d'expérience en gestion d'actifs.") == ["à vérifier"]
+
+
+def test_change_plan_file_is_applied_exactly_where_it_says(client, tmp_path, monkeypatch):
+    """Plan de modifications (fichier standard) : une ligne = un remplacement exact. Passage introuvable ou présent
+    plusieurs fois : jamais appliqué. Décision ≠ OK : écartée. Écriture avec le mot de passe, journalisée."""
+    import io
+
+    from openpyxl import Workbook, load_workbook
+
+    from merlin.api.qvidian import service
+    from merlin.qvidian import xpcodes
+    from merlin.state import get_state
+
+    template = load_workbook(io.BytesIO(client.get("/api/qvidian/xp/plan-template.xlsx").content))
+    assert [c.value for c in template["Plan"][1]] == xpcodes.PLAN_COLUMNS
+    svc = service(get_state())
+    content = next(c for c in svc.snapshot().all() if c.get("enabled", True) and len((c.get("text") or "").split()) > 12)
+    words = content["text"].split()
+    passage = " ".join(words[2:8])
+    target = " ".join(words[2:5] + ["<<CODE_FICTIF>>"] + words[6:8])
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Plan"
+    ws.append(xpcodes.PLAN_COLUMNS)
+    ws.append([content["id"], "", passage, target, "CODE_FICTIF", "essai", "OK"])
+    ws.append([content["id"], "", "passage qui n'existe nulle part dans ce texte", "autre", "", "", "OK"])
+    ws.append([content["id"], "", " ".join(words[9:12]), "x", "", "", "Non"])
+    ws.append([987654, "", "texte inconnu", "y", "", "", "OK"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    rows = client.post("/api/qvidian/xp/plan", files={"file": ("plan.xlsx", buf.getvalue())}).json()["rows"]
+    assert [r["status"] for r in rows] == ["ok", "missing", "skipped", "unknown"]
+    assert "CODE_FICTIF" in rows[0]["note"]  # code absent de Qvidian : signalé « à créer »
+    preview = client.post("/api/qvidian/xp/plan/preview", json={"id": content["id"]}).json()
+    assert "<<CODE_FICTIF>>" in preview["items"][0]["after"] and preview["missed"] == 0
+    assert client.post("/api/qvidian/xp/plan/apply", json={"ids": [content["id"]], "password": "faux"}).status_code >= 400
+
+    monkeypatch.setattr(svc.guard, "verify", lambda _p: None)
+    out = client.post("/api/qvidian/xp/plan/apply", json={"ids": [content["id"]], "password": "x", "force": True}).json()
+    assert out["written"] == 1, out
+    again = client.get("/api/qvidian/xp/plan").json()["rows"]
+    assert again[0]["status"] == "done"  # relu après écriture : la ligne est faite, elle ne sera pas réappliquée
+    entry = svc.journal.all()[-1] if svc.journal.all() else None
+    assert entry and entry["action"] == "set_text"
+    svc.undo(entry["batch"], "x", "test")  # on rend le texte de démonstration aux autres tests
+
+
+def test_change_plan_matches_curly_or_straight_apostrophes():
+    from merlin.qvidian.xpcodes import apply_plan
+
+    text = "Viviane Lac, Responsable de l’équipe, 21 ans d’expérience dans l'exécution."
+    for find in ("l’équipe, 21 ans d’expérience", "l'équipe, 21 ans d'expérience"):
+        out, missed = apply_plan(text, [{"find": find, "replace": find.replace("21", "<<XPINDUS_VLac>>")}])
+        assert missed == 0 and "l’équipe, <<XPINDUS_VLac>> ans d’expérience" in out

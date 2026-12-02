@@ -12,7 +12,7 @@ import { ErrorState, Loading } from '../../../components/ui/States'
 import { useToast } from '../../../components/ui/Toast'
 import { texts } from '../../../content/texts'
 import { api, ApiError } from '../../../lib/api'
-import type { QvidianPlan, XpCodeRow, XpState, XpTextProposal, XpValuesResult } from '../../../lib/types'
+import type { QvidianPlan, XpCodeRow, XpPlan, XpPlanRow, XpState, XpValuesResult } from '../../../lib/types'
 
 const X = texts.qviapi.xp
 const TONE: Record<string, string> = { update: 'bg-sun-400', create: 'bg-magic-400', ref: 'bg-bubble-400', orphan: 'bg-card-3', ok: 'bg-mint-400' }
@@ -27,66 +27,127 @@ function Password({ value, onChange, enabled }: { value: string; onChange: (v: s
   )
 }
 
-function TextCard({ id, items, password, setPassword, writeEnabled }: {
-  id: number; items: XpTextProposal[]; password: string; setPassword: (v: string) => void; writeEnabled: boolean
-}) {
+const PLAN_TONE: Record<string, string> = { ok: 'bg-mint-400', done: 'bg-card-3', missing: 'bg-bubble-400', ambiguous: 'bg-bubble-400', unknown: 'bg-bubble-400', skipped: 'bg-card-3', same: 'bg-card-3' }
+
+/** Étape 3 : le plan de modifications (fichier standard), confronté aux textes actuels puis écrit texte par texte. */
+function PlanSection({ password, setPassword }: { password: string; setPassword: (v: string) => void }) {
   const toast = useToast()
-  const [picked, setPicked] = useState<Set<string>>(() => new Set(items.filter((p) => p.fix && p.confidence === 'sûr').map((p) => p.key)))
-  const [plan, setPlan] = useState<(QvidianPlan & { missed: number }) | null>(null)
-  const [force, setForce] = useState(false)
+  const [plan, setPlan] = useState<XpPlan | null>(null)
+  const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
-  const [done, setDone] = useState(false)
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+  const [force, setForce] = useState(false)
+  const [showAll, setShowAll] = useState(false)
+  const [previews, setPreviews] = useState<Record<number, (QvidianPlan & { missed: number }) | undefined>>({})
+  const [done, setDone] = useState<{ written: number; failed: number; results: { id: number; ok: boolean; error: string }[] } | null>(null)
   const fail = (e: unknown) => toast('error', e instanceof ApiError ? e.message : texts.errors.generic, e instanceof ApiError ? e.hint : undefined)
-  const toggle = (key: string) => { const next = new Set(picked); if (next.has(key)) next.delete(key); else next.add(key); setPicked(next); setPlan(null) }
-  const preview = async () => { setBusy(true); try { setPlan(await api.qvidian.xpTextPlan(id, [...picked])) } catch (e) { fail(e) } finally { setBusy(false) } }
-  const apply = async () => {
-    if (!plan) return
+  const load = () => api.qvidian.xpPlan().then(setPlan).catch(fail)
+  useEffect(() => { void load() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const upload = async () => {
+    if (!file) return
     setBusy(true)
-    try {
-      const r = await api.qvidian.apply(plan.id, password, force)
-      if (r.written) { setDone(true); setPlan(null) } else toast('error', r.results[0]?.error || texts.errors.generic)
-    } catch (e) { fail(e) } finally { setBusy(false) }
+    try { setPlan(await api.qvidian.xpPlanUpload(file)); setFile(null); setPicked(new Set()); setPreviews({}); setDone(null) } catch (e) { fail(e) } finally { setBusy(false) }
   }
-  const first = items[0]
+  const preview = async (id: number) => { try { const p = await api.qvidian.xpPlanPreview(id); setPreviews((x) => ({ ...x, [id]: p })) } catch (e) { fail(e) } }
+  const write = async () => {
+    setBusy(true)
+    try { const r = await api.qvidian.xpPlanApply([...picked], password, force); setDone(r); setPicked(new Set()); await load() } catch (e) { fail(e) } finally { setBusy(false) }
+  }
+
+  const counts = useMemo(() => {
+    const c: Record<string, number> = {}
+    plan?.rows.forEach((r) => { c[r.status] = (c[r.status] ?? 0) + 1 })
+    return c
+  }, [plan])
+  const groups = useMemo(() => {
+    const map = new Map<number, XpPlanRow[]>()
+    for (const r of plan?.rows ?? []) {
+      if (!showAll && (r.status === 'done' || r.status === 'skipped' || r.status === 'same')) continue
+      map.set(r.id, [...(map.get(r.id) ?? []), r])
+    }
+    return [...map.entries()].sort((a, b) => b[1][0].uses - a[1][0].uses)
+  }, [plan, showAll])
+  const ready = useMemo(() => groups.filter(([, rows]) => rows.some((r) => r.status === 'ok')).map(([id]) => id), [groups])
+
   return (
-    <article className="rounded-md border border-line p-4">
-      <p className="font-semibold">#{id} · {first.title}</p>
-      <p className="text-xs text-fg-3">{first.folder} · {X.uses(first.uses)}</p>
-      {!first.inline && <p className="mt-1 text-xs font-semibold text-warning">{X.fileContent}</p>}
-      <ul className="mt-2 flex flex-col gap-2">
-        {items.map((p) => (
-          <li key={p.key} className="flex items-start gap-3 text-sm">
-            <input type="checkbox" className="mt-1 size-4" disabled={!p.fix || done} checked={picked.has(p.key)} onChange={() => toggle(p.key)}
-              aria-label={`${p.kind} — ${p.person}`} />
-            <div className="min-w-0">
-              <p><span className="font-semibold">{p.kind}</span>{p.person ? ` · ${p.person}` : ''} <span className="rounded-full border border-line px-2 text-xs">{p.fix ? p.confidence : X.manual}</span></p>
-              <p className="break-words text-xs text-fg-2">{p.before}</p>
-              {p.after && <p className="break-words text-xs text-success">→ {p.after}</p>}
-            </div>
-          </li>
-        ))}
-      </ul>
-      {done ? <p role="status" className="mt-3 text-sm font-semibold text-success">{X.textDone}</p> : (
-        <div className="mt-3 flex flex-col gap-3">
-          <div><Button size="sm" icon={<Eye size={14} />} disabled={busy || picked.size === 0} onClick={preview}>{X.preview}</Button></div>
-          {plan && (
+    <section data-enter className={`${card} flex flex-col gap-3`}>
+      <h2 className="text-lg">{X.step3}</h2>
+      <p className="text-sm text-fg-2">{X.step3Lead}</p>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="flex flex-col gap-1 text-sm font-semibold">{X.planFile}
+          <input type="file" accept=".xlsx,.xlsm" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-sm font-normal" />
+          {plan?.file && <span className="text-xs font-normal text-fg-3">{X.current(plan.file)}</span>}
+        </label>
+        <Button variant="primary" icon={<Save size={16} />} disabled={busy || !file} onClick={upload}>{X.planUpload}</Button>
+        <a href={api.qvidian.xpPlanTemplateUrl} className="text-sm font-semibold underline">{X.planTemplate}</a>
+      </div>
+      {!plan ? <Loading compact /> : plan.rows.length === 0 ? <p className="text-sm font-semibold">{X.planNone}</p> : (
+        <>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+            {Object.entries(counts).map(([k, n]) => (
+              <span key={k} className="inline-flex items-center gap-1.5 rounded-full border border-line px-2.5 py-0.5"><span className={`size-2 rounded-full ${PLAN_TONE[k]}`} aria-hidden="true" />{n} {X.planCounts[k] ?? k}</span>
+            ))}
+            <label className="ml-auto inline-flex items-center gap-2"><input type="checkbox" className="size-4" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />{X.showAll}</label>
+          </div>
+          {ready.length > 0 && (
+            <label className="inline-flex items-center gap-2 text-sm font-semibold">
+              <input type="checkbox" className="size-4" checked={picked.size === ready.length} onChange={(e) => setPicked(e.target.checked ? new Set(ready) : new Set())} />
+              {X.planPick} · {X.planTexts(ready.length)}
+            </label>
+          )}
+          <div className="flex max-h-[40rem] flex-col gap-3 overflow-auto" data-lenis-prevent>
+            {groups.map(([id, rows]) => {
+              const canWrite = rows.some((r) => r.status === 'ok')
+              const shownPreview = previews[id]
+              return (
+                <article key={id} className="rounded-md border border-line p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canWrite && <input type="checkbox" className="size-4" aria-label={`#${id}`} checked={picked.has(id)}
+                      onChange={() => { const next = new Set(picked); if (next.has(id)) next.delete(id); else next.add(id); setPicked(next) }} />}
+                    <p className="min-w-0 flex-1 font-semibold">#{id} · {rows[0].title}</p>
+                    <span className="text-xs text-fg-3">{X.uses(rows[0].uses)}{rows[0].inline ? '' : ` · ${X.fileContent}`}</span>
+                    {canWrite && <Button size="sm" icon={<Eye size={14} />} onClick={() => preview(id)}>{X.preview}</Button>}
+                  </div>
+                  <ul className="mt-2 flex flex-col gap-2">
+                    {rows.map((r) => (
+                      <li key={r.row} className="text-xs">
+                        <p className="break-words text-fg-2">{r.find}</p>
+                        <p className="break-words text-success">→ {r.replace}</p>
+                        <p className="mt-0.5 inline-flex flex-wrap items-center gap-1.5 font-semibold"><span className={`size-2 rounded-full ${PLAN_TONE[r.status]}`} aria-hidden="true" />{r.label}
+                          {r.note && <span className="font-normal text-warning">· {r.note}</span>}{r.reason && <span className="font-normal text-fg-3">· {r.reason}</span>}</p>
+                      </li>
+                    ))}
+                  </ul>
+                  {shownPreview && (
+                    <div className="mt-2 grid gap-2 text-xs md:grid-cols-2">
+                      {shownPreview.missed > 0 && <p className="font-semibold text-warning md:col-span-2">{X.missed(shownPreview.missed)}</p>}
+                      <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-line bg-field p-2">{shownPreview.items[0]?.before}</pre>
+                      <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-line bg-field p-2">{shownPreview.items[0]?.after}</pre>
+                      {shownPreview.items[0]?.warnings.length > 0 && <p className="font-semibold text-warning md:col-span-2">{shownPreview.items[0].warnings.join(' · ')}</p>}
+                    </div>
+                  )}
+                </article>
+              )
+            })}
+          </div>
+          {ready.length > 0 && (
             <div className="flex flex-col gap-3 rounded-md border border-line bg-card-2 p-3">
-              {plan.missed > 0 && <p className="text-sm font-semibold text-warning">{X.missed(plan.missed)}</p>}
-              {plan.items.map((it) => (
-                <div key={it.id} className="grid gap-2 text-xs md:grid-cols-2">
-                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border border-line bg-field p-2">{it.before}</pre>
-                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border border-line bg-field p-2">{it.after}</pre>
-                  {it.warnings.length > 0 && <p className="font-semibold text-warning md:col-span-2">{it.warnings.join(' · ')}</p>}
-                </div>
-              ))}
-              <Password value={password} onChange={setPassword} enabled={writeEnabled} />
-              {plan.warnings > 0 && <Switch checked={force} onChange={setForce} label={X.force} />}
-              <div><Button size="sm" variant="danger" icon={<ShieldCheck size={14} />} disabled={busy || !password || !writeEnabled} onClick={apply}>{X.applyText}</Button></div>
+              <p className="text-xs text-fg-2">{X.planFirst}</p>
+              <Password value={password} onChange={setPassword} enabled={plan.write_enabled} />
+              <Switch checked={force} onChange={setForce} label={X.force} />
+              <div><Button variant="danger" icon={<ShieldCheck size={16} />} disabled={busy || picked.size === 0 || !password || !plan.write_enabled} onClick={write}>{X.planWrite(picked.size)}</Button></div>
             </div>
           )}
-        </div>
+          {done && (
+            <div role="status" className="rounded-md border border-line p-3 text-sm">
+              <p className="font-semibold">{X.planDone(done.written, done.failed)}</p>
+              <ul className="mt-1 text-xs">{done.results.filter((r) => !r.ok).map((r) => <li key={r.id} className="text-danger">#{r.id} : {r.error}</li>)}</ul>
+            </div>
+          )}
+        </>
       )}
-    </article>
+    </section>
   )
 }
 
@@ -101,8 +162,6 @@ export function XpCodesView() {
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const [password, setPassword] = useState('')
   const [result, setResult] = useState<XpValuesResult | null>(null)
-  const [onlySure, setOnlySure] = useState(false)
-  const [shown, setShown] = useState(15)
 
   const fail = (e: unknown) => toast('error', e instanceof ApiError ? e.message : texts.errors.generic, e instanceof ApiError ? e.hint : undefined)
   const load = () => api.qvidian.xp().then(setState).catch((e) => setError(e instanceof ApiError ? e : new ApiError(String(e))))
@@ -124,14 +183,6 @@ export function XpCodesView() {
   }, [state])
   const rows = useMemo(() => (state?.codes ?? []).filter((r) => showOk || r.status !== 'ok'), [state, showOk])
   const updatable = useMemo(() => (state?.codes ?? []).filter((r): r is XpCodeRow & { id: number } => r.status === 'update' && r.id !== null && !!r.expected), [state])
-  const groups = useMemo(() => {
-    const map = new Map<number, XpTextProposal[]>()
-    for (const p of state?.texts ?? []) {
-      if (onlySure && p.confidence !== 'sûr') continue
-      map.set(p.id, [...(map.get(p.id) ?? []), p])
-    }
-    return [...map.entries()]
-  }, [state, onlySure])
 
   if (error) return <ErrorState error={error} />
   if (!state) return <Loading />
@@ -227,23 +278,7 @@ export function XpCodesView() {
         )}
       </section>
 
-      <section data-enter className={`${card} flex flex-col gap-3`}>
-        <h2 className="text-lg">{X.step3}</h2>
-        <p className="text-sm text-fg-2">{X.step3Lead}</p>
-        {!hasRef ? <p className="text-sm font-semibold">{X.needRef}</p> : (
-          <>
-            <div className="flex flex-wrap items-center gap-3 text-sm font-semibold">
-              <span>{X.textCounts(groups.length, groups.reduce((n, [, items]) => n + items.length, 0))}</span>
-              <label className="ml-auto inline-flex items-center gap-2 text-xs"><input type="checkbox" className="size-4" checked={onlySure} onChange={(e) => setOnlySure(e.target.checked)} />{X.onlySure}</label>
-            </div>
-            {groups.length === 0 && <p className="text-sm font-semibold">{X.none}</p>}
-            {groups.slice(0, shown).map(([id, items]) => (
-              <TextCard key={`${id}-${onlySure}`} id={id} items={items} password={password} setPassword={setPassword} writeEnabled={state.write_enabled} />
-            ))}
-            {groups.length > shown && <div><Button size="sm" onClick={() => setShown(shown + 15)}>{X.more}</Button></div>}
-          </>
-        )}
-      </section>
+      <PlanSection password={password} setPassword={setPassword} />
     </div>
   )
 }

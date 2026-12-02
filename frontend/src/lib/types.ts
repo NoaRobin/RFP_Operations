@@ -779,3 +779,7 @@ export interface XpState {
   journal: { at: string; user: string; results: { code?: string; person?: string; ok: boolean; before?: string[]; after?: string[]; error?: string }[] }[]
 }
 export interface XpValuesResult { written: number; failed: number; results: { id: number; code?: string; person?: string; ok: boolean; before?: string[]; after?: string[]; error?: string }[] }
+
+/** Plan de modifications (fichier standard) : une ligne = un remplacement exact dans un texte Qvidian. */
+export interface XpPlanRow { row: number; id: number; title: string; find: string; replace: string; code: string; reason: string; accepted: boolean; uses: number; inline: boolean; note: string; status: 'ok' | 'done' | 'missing' | 'ambiguous' | 'same' | 'unknown' | 'skipped'; label: string }
+export interface XpPlan { file: string; rows: XpPlanRow[]; write_enabled: boolean; source: string; codes_checked: boolean }

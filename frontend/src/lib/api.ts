@@ -1,6 +1,6 @@
 import { getUserName } from './storage'
 import { texts } from '../content/texts'
-import type { AgentExportState, XpState, XpValuesResult,
+import type { AgentExportState, XpPlan, XpState, XpValuesResult,
   CopilotAnswers,
   CopilotPrompt,
   FundShopAvailable,
@@ -159,6 +159,12 @@ export const api = {
       if (years) form.append('years', years)
       return request<XpState>('/qvidian/xp/referential', { method: 'POST', body: form })
     },
+    xpPlan: () => request<XpPlan>('/qvidian/xp/plan'),
+    xpPlanUpload: (file: File) => { const form = new FormData(); form.append('file', file); return request<XpPlan>('/qvidian/xp/plan', { method: 'POST', body: form }) },
+    xpPlanPreview: (id: number) => request<QvidianPlan & { missed: number }>('/qvidian/xp/plan/preview', json({ id })),
+    xpPlanApply: (ids: number[], password: string, force: boolean) =>
+      request<{ written: number; failed: number; results: { id: number; ok: boolean; error: string }[] }>('/qvidian/xp/plan/apply', json({ ids, password, force })),
+    xpPlanTemplateUrl: '/api/qvidian/xp/plan-template.xlsx',
     xpValues: (ids: number[], password: string) => request<XpValuesResult>('/qvidian/xp/values', json({ ids, password })),
     xpTextPlan: (id: number, keys: string[]) => request<QvidianPlan & { missed: number }>('/qvidian/xp/text-plan', json({ id, keys })),
     agentExportRun: (body: { path: string; mode: string; skill_path: string; include_expired: boolean; auto: boolean; run?: boolean }) =>

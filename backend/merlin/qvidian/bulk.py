@@ -21,7 +21,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from .client import QvidianError, html_to_text
+from .client import QvidianError, html_to_text, looks_like_html
 
 MAX_ITEMS = 500
 CHUNK = 50
@@ -118,6 +118,11 @@ def _show(value: Any) -> str:
     return str(value)
 
 
+def _visible(raw: str) -> str:
+    """Texte lisible : balises retirées seulement si c'est du HTML (un merge code <<CODE>> n'est pas une balise)."""
+    return html_to_text(raw) if looks_like_html(raw) else raw
+
+
 def _replace(text: str, find: str, repl: str, case: bool) -> str:
     return re.sub(re.escape(find), lambda _: repl, text or "", flags=0 if case else re.I)
 
@@ -175,8 +180,8 @@ def make_plan(contents: list[dict[str, Any]], action: str, params: dict[str, Any
             if not text.strip():
                 raise QvidianError("qvidian", "Le nouveau texte est vide.")
             raw = c.get("raw_text") or c.get("text") or ""
-            item = Item(c["id"], c["title"], "ContentText", raw, text, rev, shown_before=html_to_text(raw)[:4000],
-                        shown_after=html_to_text(text)[:4000]) if text != raw else None
+            item = Item(c["id"], c["title"], "ContentText", raw, text, rev, shown_before=_visible(raw)[:4000],
+                        shown_after=_visible(text)[:4000]) if text != raw else None
             if item is not None and not c.get("inline_edit"):
                 item.warnings.append("contenu fichier (Word…) : la mise à jour du texte par l'API n'est pas confirmée par la "
                                      "documentation — à tester d'abord sur un contenu")

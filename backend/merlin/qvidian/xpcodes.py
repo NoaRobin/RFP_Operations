@@ -279,4 +279,175 @@ def apply_fixes(raw: str, fixes: list[dict[str, Any]]) -> tuple[str, int]:
     return raw, missed
 
 
-__all__ = ["read_referential", "check_codes", "write_value", "scan_library", "apply_fixes"]
+
+
+# ---------------------------------------------------------------------------- plan de modifications (fichier standard)
+# Une ligne = un remplacement exact dans un texte : l'app ne devine rien, elle applique ce que le fichier dit, là où il
+# le dit. Le fichier vient d'une relecture (IA ou humaine) ; il vaut pour n'importe quel merge code, pas seulement
+# l'expérience. Colonnes reconnues par leur en-tête, dans n'importe quel ordre.
+PLAN_COLUMNS = ["ID Qvidian", "Titre", "Texte à trouver", "Texte de remplacement", "Merge code", "Motif", "Décision"]
+PLAN_NOTICE = [
+    "Une ligne = un remplacement dans un texte Qvidian.",
+    "« ID Qvidian » : l'identifiant du texte (nombre).",
+    "« Texte à trouver » : le passage tel qu'il est écrit dans le texte, avec assez de mots autour pour n'exister qu'une seule fois.",
+    "« Texte de remplacement » : le même passage, corrigé (par exemple le nombre remplacé par <<CODE>>).",
+    "« Merge code » : le ou les codes posés, pour information (l'app signale un code qui n'existe pas encore dans Qvidian).",
+    "« Décision » : OK pour appliquer ; toute autre valeur (ou vide) laisse la ligne de côté.",
+    "L'app n'applique une ligne que si le passage est retrouvé une seule fois dans le texte actuel ; sinon elle le dit.",
+]
+_GAP = r"(?:\s|&nbsp;| |<[^>]+>)+"
+
+
+def plan_template() -> bytes:
+    import io
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Plan"
+    ws.append(PLAN_COLUMNS)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for col, width in zip("ABCDEFG", [12, 40, 70, 70, 24, 40, 12]):
+        ws.column_dimensions[col].width = width
+    notice = wb.create_sheet("Notice")
+    for line in PLAN_NOTICE:
+        notice.append([line])
+    notice.column_dimensions["A"].width = 130
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def read_plan(path: Path) -> list[dict[str, Any]]:
+    from openpyxl import load_workbook
+
+    wb = load_workbook(path, data_only=True, read_only=True)
+    ws = wb["Plan"] if "Plan" in wb.sheetnames else wb[wb.sheetnames[0]]
+    rows = ws.iter_rows(values_only=True)
+    header = [_n(h) for h in next(rows, [])]
+
+    def col(*words: str) -> int | None:
+        return next((i for i, h in enumerate(header) if all(w in h for w in words)), None)
+
+    cols = {"id": col("id"), "title": col("titre"), "find": col("trouver"), "replace": col("remplacement"), "code": col("merge"),
+            "reason": col("motif"), "decision": col("decision")}
+    missing = [name for name, key in (("ID Qvidian", "id"), ("Texte à trouver", "find"), ("Texte de remplacement", "replace")) if cols[key] is None]
+    if missing:
+        raise ValueError(f"Colonne(s) manquante(s) dans le plan : {', '.join(missing)}. Téléchargez le modèle depuis la page.")
+    out = []
+    for n, r in enumerate(rows, start=2):
+        get = lambda k: (r[cols[k]] if cols[k] is not None and cols[k] < len(r) else None)  # noqa: E731
+        raw_id = re.sub(r"\D", "", _cell(get("id")))
+        find, replace = str(get("find") or "").strip(), str(get("replace") or "").strip()
+        if not raw_id or not find:
+            continue
+        decision = _n(get("decision")) if cols["decision"] is not None else "ok"
+        out.append({"row": n, "id": int(raw_id), "title": _cell(get("title")), "find": find, "replace": replace, "code": _cell(get("code")),
+                    "reason": _cell(get("reason")), "accepted": decision in {"ok", "oui", "yes", "x", "1"}})
+    wb.close()
+    return out
+
+
+def _flex(text: str, html: bool) -> str:
+    """Motif souple : espaces, espaces insécables et balises équivalents ; en HTML, < > & aussi sous forme d'entités."""
+    parts = []
+    for chunk in re.split(r"(\s+)", text):
+        if not chunk:
+            continue
+        if chunk.isspace():
+            parts.append(_GAP)
+            continue
+        esc = re.escape(chunk)
+        if html:
+            esc = esc.replace("<", "(?:<|&lt;)").replace(">", "(?:>|&gt;)").replace(r"\&", "(?:&|&amp;)")
+            esc = re.sub(r"[’']", lambda _m: "(?:’|'|&rsquo;|&#39;)", esc)
+        else:
+            esc = re.sub(r"[’']", lambda _m: "[’']", esc)  # apostrophe droite ou typographique : la même chose
+        parts.append(esc)
+    return "".join(parts)
+
+
+def locate_change(raw: str, find: str, replace: str) -> dict[str, Any]:
+    """Où appliquer une ligne du plan dans le texte brut. Seul le cœur qui diffère entre « trouver » et « remplacement »
+    est changé : la mise en forme autour ne bouge pas. status : ok | done | missing | ambiguous | same."""
+    html = bool(re.search(r"</(p|div|span|li|td|b|i|strong|em)>|<br\s*/?>", raw or "", re.I))
+    if find == replace:
+        return {"status": "same"}
+    p = 0
+    while p < min(len(find), len(replace)) and find[p] == replace[p]:
+        p += 1
+    q = 0
+    while q < min(len(find), len(replace)) - p and find[-1 - q] == replace[-1 - q]:
+        q += 1
+    while p and not find[p - 1].isspace() and p < len(find) and re.match(r"\w", find[p - 1]) and re.match(r"\w", find[p]):
+        p -= 1  # ne pas couper un mot ou un nombre en deux
+    before, core, after = find[:p], find[p:len(find) - q], find[len(find) - q:]
+    new_core = replace[p:len(replace) - q]
+    pattern = re.sub(re.escape(_GAP) + "$", "", _flex(before, html)) if before.strip() else ""
+    lead = _GAP if before.strip() and before[-1:].isspace() else ""
+    trail = _GAP if after.strip() and after[:1].isspace() else ""
+    tail = re.sub("^" + re.escape(_GAP), "", _flex(after, html)) if after.strip() else ""
+    regex = re.compile(f"{pattern}{lead}({_flex(core.strip(), html) if core.strip() else ''}){trail}{tail}")
+    hits = list(regex.finditer(raw))
+    if len(hits) == 1:
+        written = new_core.strip()
+        if html:
+            written = written.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        return {"status": "ok", "start": hits[0].start(1), "end": hits[0].end(1), "text": written}
+    if not hits:
+        done = re.search(_flex(replace, html), raw)
+        return {"status": "done" if done else "missing"}
+    return {"status": "ambiguous", "count": len(hits)}
+
+
+def check_plan(rows: list[dict[str, Any]], contents: dict[int, dict[str, Any]], known_codes: set[str] | None = None) -> list[dict[str, Any]]:
+    """Chaque ligne du plan confrontée au texte actuel : prête, déjà faite, introuvable, ambiguë, texte inconnu."""
+    labels = {"ok": "Prête", "done": "Déjà fait", "missing": "Passage introuvable dans le texte actuel", "same": "Rien à changer",
+              "unknown": "Texte absent de la bibliothèque (ou désactivé)", "skipped": "Écartée (Décision ≠ OK)"}
+    out = []
+    for r in rows:
+        c = contents.get(r["id"])
+        row = {**r, "uses": int((c or {}).get("times_used") or 0), "inline": bool((c or {}).get("inline_edit")),
+               "title": r["title"] or (c or {}).get("title", ""), "note": ""}
+        if not r["accepted"]:
+            status = "skipped"
+        elif c is None:
+            status = "unknown"
+        else:
+            found = locate_change(c.get("raw_text") or c.get("text") or "", r["find"], r["replace"])
+            status = found["status"]
+            if status == "ambiguous":
+                labels["ambiguous"] = "Passage présent plusieurs fois : ajoutez des mots autour"
+                row["note"] = f"{found['count']} occurrences"
+        if known_codes is not None:
+            absent = [code for code in re.findall(r"<<\s*([^<>\s]+)\s*>>", r["replace"]) if code.lower() not in known_codes]
+            if absent:
+                row["note"] = (row["note"] + " · " if row["note"] else "") + "code à créer dans Qvidian : " + ", ".join(absent)
+        out.append({**row, "status": status, "label": labels.get(status, status)})
+    return out
+
+
+def apply_plan(raw: str, rows: list[dict[str, Any]]) -> tuple[str, int]:
+    """Applique au texte brut les lignes prêtes d'un même texte ; renvoie (texte, lignes non appliquées)."""
+    edits, missed = [], 0
+    for r in rows:
+        found = locate_change(raw, r["find"], r["replace"])
+        if found["status"] == "ok":
+            edits.append((found["start"], found["end"], found["text"]))
+        elif found["status"] != "done":
+            missed += 1
+    edits.sort(reverse=True)
+    last = len(raw) + 1
+    for a, b, new in edits:
+        if b > last:  # deux lignes visent le même passage : la seconde est laissée
+            missed += 1
+            continue
+        raw, last = raw[:a] + new + raw[b:], a
+    return raw, missed
+
+
+__all__ = ["read_referential", "check_codes", "write_value", "scan_library", "apply_fixes", "plan_template", "read_plan", "check_plan",
+           "apply_plan", "locate_change", "PLAN_COLUMNS"]

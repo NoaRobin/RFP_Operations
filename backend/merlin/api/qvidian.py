@@ -465,6 +465,53 @@ def xp_text_plan(body: XpTextBody, s: AppState = Depends(state)) -> dict[str, An
     return _guard(service(s).xp_text_plan, body.id, body.keys)
 
 
+@router.get("/xp/plan")
+def xp_plan(s: AppState = Depends(state)) -> dict[str, Any]:
+    """Plan de modifications déposé : chaque ligne confrontée au texte actuel (prête, déjà faite, introuvable…)."""
+    return _guard(service(s).xp_plan)
+
+
+@router.get("/xp/plan-template.xlsx")
+def xp_plan_template():
+    from fastapi.responses import Response
+
+    from ..qvidian.xpcodes import plan_template
+
+    return Response(plan_template(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="Plan_modifications_Qvidian.xlsx"'})
+
+
+@router.post("/xp/plan")
+async def xp_plan_upload(file: UploadFile = File(...), s: AppState = Depends(state)) -> dict[str, Any]:
+    svc = service(s)
+    try:
+        svc.xp_plan_save(file.filename or "plan.xlsx", await file.read())
+    except Exception as error:  # noqa: BLE001 - classeur illisible ou colonnes absentes
+        raise bad_request(str(error)[:300], "Le plan est un classeur Excel aux colonnes ID Qvidian, Texte à trouver, Texte de remplacement, Décision.") from error
+    return _guard(svc.xp_plan)
+
+
+class XpPlanPreviewBody(BaseModel):
+    id: int
+
+
+@router.post("/xp/plan/preview")
+def xp_plan_preview(body: XpPlanPreviewBody, s: AppState = Depends(state)) -> dict[str, Any]:
+    return _guard(service(s).xp_plan_preview, body.id)
+
+
+class XpPlanApplyBody(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=300)
+    password: str = ""
+    force: bool = False
+
+
+@router.post("/xp/plan/apply")
+def xp_plan_apply(body: XpPlanApplyBody, s: AppState = Depends(state), user: str = Depends(current_user)) -> dict[str, Any]:
+    """Écrit dans Qvidian les textes choisis du plan (mot de passe d'équipe ; chaque texte au journal, annulable)."""
+    return _guard(service(s).xp_plan_apply, body.ids, body.password, body.force, user)
+
+
 class AgentExportBody(BaseModel):
     path: str = Field("", max_length=600)
     mode: str = Field("bundles", pattern="^(texts|bundles)$")

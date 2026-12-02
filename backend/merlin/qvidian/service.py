@@ -604,7 +604,6 @@ class QvidianService:
             out["codes_error"] = f"{error.message} {error.hint or ''}".strip()
         except Exception as error:  # noqa: BLE001
             out["codes_error"] = str(error)[:300] or type(error).__name__
-        out["texts"] = xpcodes.scan_library(self.snapshot().all(), ref["people"])
         return out
 
     def _xp_journal(self) -> list[dict[str, Any]]:
@@ -638,9 +637,69 @@ class QvidianService:
                                 ensure_ascii=False) + "\n")
         return {"written": sum(r["ok"] for r in results), "failed": sum(not r["ok"] for r in results), "results": results}
 
+    # plan de modifications : fichier standard (une ligne = un remplacement exact dans un texte), issu d'une relecture
+    def xp_plan_save(self, name: str, data: bytes) -> None:
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(dir=self._xp_dir, suffix=".xlsx", delete=False) as tmp:
+            tmp.write(data)
+        try:
+            if not xpcodes.read_plan(Path(tmp.name)):
+                raise ValueError("Le plan ne contient aucune ligne (ID Qvidian + Texte à trouver).")
+            os.replace(tmp.name, self._xp_dir / "plan.xlsx")
+            (self._xp_dir / "plan.txt").write_text(name, encoding="utf-8")
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+    def xp_plan(self) -> dict[str, Any]:
+        """Lignes du plan confrontées aux textes actuels (lecture seule)."""
+        path = self._xp_dir / "plan.xlsx"
+        out: dict[str, Any] = {"file": (self._xp_dir / "plan.txt").read_text(encoding="utf-8") if path.exists() else "", "rows": [],
+                               "write_enabled": self.guard.configured, "source": self.mode, "codes_checked": False}
+        if not path.exists():
+            return out
+        rows = xpcodes.read_plan(path)
+        contents = {c["id"]: c for c in self.snapshot().many(sorted({r["id"] for r in rows})) if c.get("enabled", True)}
+        known = None
+        try:
+            known = {c["code"].lower() for c in self.client().merge_codes()}
+        except Exception:  # noqa: BLE001 - hors connexion : les codes à créer ne sont simplement pas signalés
+            pass
+        out.update(rows=xpcodes.check_plan(rows, contents, known), codes_checked=known is not None)
+        return out
+
+    def _xp_plan_text(self, content_id: int) -> tuple[str, int]:
+        ready = [r for r in self.xp_plan()["rows"] if r["id"] == content_id and r["status"] == "ok"]
+        if not ready:
+            raise QvidianError("qvidian", "Aucune ligne prête pour ce texte.")
+        content = self.snapshot().many([content_id])[0]
+        return xpcodes.apply_plan(content.get("raw_text") or content.get("text") or "", ready)
+
+    def xp_plan_preview(self, content_id: int) -> dict[str, Any]:
+        text, missed = self._xp_plan_text(content_id)
+        return {**self.plan([content_id], "set_text", {"text": text}).public(), "missed": missed}
+
+    def xp_plan_apply(self, content_ids: list[int], password: str, force: bool, user: str) -> dict[str, Any]:
+        """Écrit les textes choisis, un par un (chaque écriture est journalisée et annulable)."""
+        self.guard.verify(password)
+        client, results = self.client(), []
+        for content_id in content_ids:
+            try:
+                text, _ = self._xp_plan_text(content_id)
+                res = apply(client, self.plan([content_id], "set_text", {"text": text}), force, user, self.journal, self.mode)
+                line = res["results"][0] if res["results"] else {"ok": False, "error": "rien à écrire"}
+                results.append({"id": content_id, "ok": bool(line.get("ok")), "error": line.get("error", "")})
+                if line.get("ok"):
+                    self._refresh([content_id], client)
+            except QvidianError as error:
+                results.append({"id": content_id, "ok": False, "error": error.message})
+        return {"written": sum(r["ok"] for r in results), "failed": sum(not r["ok"] for r in results), "results": results}
+
     def xp_text_plan(self, content_id: int, keys: list[str]) -> dict[str, Any]:
         """Prévisualisation de la réécriture d'un texte avec les propositions choisies (écriture par « Appliquer » habituel)."""
-        chosen = [t for t in self.xp_state()["texts"] if t["id"] == content_id and t["key"] in set(keys) and t["fix"]]
+        people = xpcodes.read_referential(self._xp_dir / "codes.xlsx", self._xp_years())["people"]
+        found = xpcodes.scan_library(self.snapshot().many([content_id]), people)
+        chosen = [t for t in found if t["key"] in set(keys) and t["fix"]]
         if not chosen:
             raise QvidianError("qvidian", "Aucune correction applicable choisie pour ce texte.")
         content = self.snapshot().many([content_id])[0]
