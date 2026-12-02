@@ -22,9 +22,15 @@ CODE_RE = re.compile(r"XP(?:INDUS|SDG)_\w*")
 TOKEN_RE = re.compile(r"(?:<|&lt;){1,2}(XP(?:INDUS|SDG)_\w*)(?:>|&gt;){1,2}")
 UNITS = r"ans|années|years?|anni"
 YEARS = re.compile(rf"(?<!\d)(\d{{1,2}})(\s*(?:{UNITS})\b)")
-SOC = re.compile(r"soci[ée]t[ée]|firm|company|rothschild|groupe|\bgroup\b|maison|anciennet|tenure|societ[àa]|\bjoined\b|rejoint", re.I)
+# « Société » = la maison elle-même, jamais une autre entreprise citée dans un parcours (« Société Générale », « joined X »)
+SOC = re.compile(r"(?:dans|au sein de) (?:la|notre) soci[ée]t[ée]|in (?:the |our )?(?:firm|company)|with (?:the|our) (?:firm|company)|"
+                 r"rothschild|r\s?&\s?co|anciennet|tenure|nella societ[àa]|in azienda", re.I)
 IND = re.compile(r"industrie|industry|exp[ée]rience|m[ée]tier|secteur|settore|esperienza", re.I)
-DOUBT = re.compile(r"average|moyenne|media\b|spent|pass[ée]|pendant|durant|previously|auparavant|precedente|before joining|avant de rejoindre", re.I)
+# Ce qui ressemble à une expérience sans en être une : moyenne ou total d'équipe, durée d'un ancien poste, valeur approchée
+DOUBT = re.compile(r"average|moyenne|\bmedia\b|spen[dt]|pass[ée]|trascors|pendant|durant|\bfor\s+$|\bafter\b|\bapr[èe]s\b|\bdopo\b|"
+                   r"previously|auparavant|precedente|before joining|avant de rejoindre|\bthen\b|\bpuis\b|\bpoi\b|"
+                   r"who have|they have|\bont\b|hanno|\bteam\b|[ée]quipe|\bover\b|plus de|oltre|more than|pr[èe]s de|nearly|environ", re.I)
+EXPERIENCE_AFTER = re.compile(r"^.{0,3}(?:of |d['’]|di )?(?:exp[ée]rience|esperienza)|^.{0,12}(?:financial industry|industrie financi)", re.I)
 LABEL = {"indus": "Industrie", "sdg": "Société"}
 WINDOW = 220
 
@@ -223,7 +229,12 @@ def scan_library(contents: list[dict[str, Any]], people: list[dict[str, str]]) -
                     continue
                 target, code = (p["yi"] if k == "indus" else p["ys"]), (p[k] if _complete(p[k]) else "")
                 kind = (f"Années en dur, valeur fausse ({value} au lieu de {target or '?'})" if value != target else "Années en dur, valeur juste") + f" · {LABEL[k]}"
-                confidence = "sûr" if s != i and not DOUBT.search(t[max(b, y.start() - 90):y.end() + 30]) else "à vérifier"
+                between = t[b:y.start()]
+                sure = (s != i and target.isdigit() and abs(int(value) - int(target)) <= 2  # un écart plus grand : sans doute autre chose
+                        and not DOUBT.search(t[max(b, y.start() - 60):y.start()])
+                        and not re.search(r"[.;:!?]\s", between)  # la phrase du nom s'est terminée avant le nombre
+                        and (k == "sdg" or EXPERIENCE_AFTER.search(t[y.end():y.end() + 40])))
+                confidence = "sûr" if sure else "à vérifier"
                 if target == "0":
                     add(key, p["name"], kind, "à trancher", y.start(), y.end(), None, None)
                 elif not code:

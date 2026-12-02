@@ -703,3 +703,21 @@ def test_xp_referential_swapped_or_wrong_files(client, tmp_path):
     wrong = client.post("/api/qvidian/xp/referential", files={"codes": ("annees.xlsx", b.read_bytes())})
     assert wrong.status_code == 400 and "pour Qvidian" in wrong.json()["detail"]["message"]
     assert client.get("/api/qvidian/xp").json()["people"] == 3
+
+
+def test_xp_sure_only_when_it_really_is_the_persons_experience(tmp_path):
+    """« sûr » seulement pour « Nom, N ans d'expérience » : jamais une durée d'ancien poste, un total d'équipe, une autre
+    entreprise nommée « Société … », ni un écart de plus de deux ans avec le référentiel."""
+    from merlin.qvidian import xpcodes
+
+    a, b = _xp_books(tmp_path)
+    people = xpcodes.read_referential(a, b)["people"]
+
+    def confidence(text: str) -> list[str]:
+        return [p["confidence"] for p in xpcodes.scan_library([{"id": 1, "title": "t", "text": text, "enabled": True}], people)]
+
+    assert confidence("L'équipe est dirigée par Viviane Lac, qui a 21 ans d'expérience.") == ["sûr"]
+    assert confidence("Viviane Lac a rejoint la négociation après avoir passé 9 ans au middle-office de Rothschild & Co.") == ["à vérifier"]
+    assert confidence("Viviane Lac a été économiste pendant 5 ans. En 2011, elle rejoint Société Générale.") == []
+    assert confidence("Viviane Lac. L'équipe compte 22 ans d'expérience dans l'industrie.") == ["à vérifier"]
+    assert confidence("Viviane Lac a plus de 10 ans d'expérience en gestion d'actifs.") == ["à vérifier"]
