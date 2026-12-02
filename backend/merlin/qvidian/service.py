@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import os
 import threading
 import time
 from datetime import date
@@ -540,11 +541,40 @@ class QvidianService:
         return folder
 
     def xp_save_referential(self, codes: tuple[str, bytes] | None, years: tuple[str, bytes] | None) -> None:
-        for kind, upload in (("codes", codes), ("annees", years)):
-            if upload is not None:
-                (self._xp_dir / f"{kind}.xlsx").write_bytes(upload[1])
-                (self._xp_dir / f"{kind}.txt").write_text(upload[0], encoding="utf-8")
-        xpcodes.read_referential(self._xp_dir / "codes.xlsx", self._xp_years())  # lève une erreur lisible si illisible
+        """Les classeurs déposés sont d'abord vérifiés à part : un mauvais fichier ne remplace jamais le référentiel en place.
+        Si les deux fichiers ont été déposés dans le mauvais ordre, ils sont remis dans le bon."""
+        import shutil
+        import tempfile
+
+        with tempfile.TemporaryDirectory(dir=self._xp_dir) as tmp:
+            trial = Path(tmp)
+            for kind in ("codes", "annees"):
+                for ext in ("xlsx", "txt"):
+                    if (self._xp_dir / f"{kind}.{ext}").exists():
+                        shutil.copy2(self._xp_dir / f"{kind}.{ext}", trial / f"{kind}.{ext}")
+
+            def put(kind: str, upload: tuple[str, bytes]) -> None:
+                (trial / f"{kind}.xlsx").write_bytes(upload[1])
+                (trial / f"{kind}.txt").write_text(upload[0], encoding="utf-8")
+
+            def check() -> None:
+                if not (trial / "codes.xlsx").exists():
+                    raise FileNotFoundError("codes")
+                xpcodes.read_referential(trial / "codes.xlsx", trial / "annees.xlsx" if (trial / "annees.xlsx").exists() else None)
+
+            for kind, upload in (("codes", codes), ("annees", years)):
+                if upload is not None:
+                    put(kind, upload)
+            try:
+                check()
+            except ValueError:
+                if codes is None or years is None:
+                    raise
+                put("codes", years)  # fichiers inversés : celui qui porte les merge codes passe en premier
+                put("annees", codes)
+                check()
+            for item in trial.iterdir():
+                os.replace(item, self._xp_dir / item.name)
 
     def _xp_years(self) -> Path | None:
         path = self._xp_dir / "annees.xlsx"

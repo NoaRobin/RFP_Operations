@@ -438,7 +438,8 @@ async def xp_referential(codes: UploadFile | None = File(None), years: UploadFil
     except FileNotFoundError as error:
         raise bad_request("Déposez d'abord le classeur des merge codes.") from error
     except Exception as error:  # noqa: BLE001 - classeur illisible
-        raise bad_request(str(error)[:300], "Feuille « Data », colonnes Nom, Merge code (Exp Industrie), Merge code (Exp Société), nombres d'années.") from error
+        raise bad_request(str(error)[:400], "1er champ : le classeur « Années d'expérience … pour Qvidian » (il porte les codes). "
+                          "2e champ : le classeur « … pour PowerBI » (il porte les années). Votre référentiel précédent n'a pas été remplacé.") from error
     return _guard(svc.xp_state)
 
 

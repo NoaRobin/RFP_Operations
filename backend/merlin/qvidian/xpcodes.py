@@ -75,7 +75,8 @@ def read_referential(codes: Path, years: Path | None = None) -> dict[str, Any]:
     """Personnes (nom, équipe, codes, années) : codes du premier classeur, années du second s'il est fourni."""
     people = [dict(p) for p in _rows(codes)]
     if not any(p["indus"] or p["sdg"] for p in people):
-        raise ValueError(f"{codes.name} : aucune colonne « Merge code (Exp Industrie) » / « Merge code (Exp Société) » remplie.")
+        raise ValueError("Le classeur déposé comme « classeur des merge codes » ne contient pas de merge codes : il lui faut les colonnes "
+                         "« Merge code (Exp Industrie) » et « Merge code (Exp Société) ». C'est le fichier « … pour Qvidian », pas celui du Power BI.")
     gaps: list[dict[str, str]] = []
     if years is not None:
         by_name = {_n(y["name"]): y for y in _rows(years)}

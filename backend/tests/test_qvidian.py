@@ -692,3 +692,14 @@ def test_xp_api_needs_password_to_write_values(client, tmp_path):
     assert client.post("/api/qvidian/xp/values", json={"ids": [target["id"]], "password": "faux"}).status_code >= 400
     again = next(r for r in client.get("/api/qvidian/xp").json()["codes"] if r["code"] == "XPINDUS_VLac")
     assert again["current"] == ["21"]  # rien n'a été écrit sans le mot de passe
+
+
+def test_xp_referential_swapped_or_wrong_files(client, tmp_path):
+    """Fichiers déposés dans le mauvais ordre : remis dans le bon. Aucun des deux ne porte de codes : refus clair, et
+    le référentiel en place n'est pas remplacé."""
+    a, b = _xp_books(tmp_path)
+    swapped = client.post("/api/qvidian/xp/referential", files={"codes": ("annees.xlsx", b.read_bytes()), "years": ("codes.xlsx", a.read_bytes())}).json()
+    assert swapped["people"] == 3 and swapped["files"] == {"codes": "codes.xlsx", "annees": "annees.xlsx"}
+    wrong = client.post("/api/qvidian/xp/referential", files={"codes": ("annees.xlsx", b.read_bytes())})
+    assert wrong.status_code == 400 and "pour Qvidian" in wrong.json()["detail"]["message"]
+    assert client.get("/api/qvidian/xp").json()["people"] == 3
