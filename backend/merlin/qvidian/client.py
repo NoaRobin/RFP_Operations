@@ -455,6 +455,32 @@ class QvidianClient:
                                               "date": _date(r.get("EventDateUTC")), "summary": r.get("EventSummary") or ""} for r in rows]
 
     # ------------------------------------------------------------------ écriture (bulk.py seulement)
+    # ------------------------------------------------------------------ merge codes (valeurs « Dropdown values »)
+    def merge_codes(self) -> list[dict[str, Any]]:
+        """mergeCodeGetList(onlyAutoEvaluate=false) : tous les merge codes, avec leurs valeurs quand la liste les donne."""
+        out = []
+        for c in as_list(self.call("mergeCodeGetList", onlyAutoEvaluate=False), "MergeCodeValue"):
+            values = [str(i.get("ERText") or "") for i in as_list(c.get("DropDownList"), "EditReplaceItem")]
+            out.append({"id": _int(c.get("MergeCodeID")), "code": (c.get("Code") or "").strip(), "description": c.get("Description") or "",
+                        "auto": _bool(c.get("AutoEvaluate")), "editable": _bool(c.get("Editable")), "values": values,
+                        "has_dropdown": _bool(c.get("HasDropDown")), "value": c.get("Value") or ""})
+        return out
+
+    def dropdown_values(self, code_id: int) -> list[dict[str, Any]]:
+        """dropDownItemsGetList(propertyID = identifiant du merge code), comme l'exemple du test UI."""
+        items = as_list(self.call("dropDownItemsGetList", propertyID=code_id), "EditReplaceItem")
+        return [{"text": str(i.get("ERText") or ""), "raw": i} for i in items]
+
+    def save_dropdown(self, code_id: int, values: list[str]) -> None:
+        """dropDownItemsSaveList : ERID = identifiant du merge code, ERTextValues = valeurs (exemple du test UI)."""
+        self.call("dropDownItemsSaveList", dropDownValues=Items("EditReplaceItems", [{"ERID": code_id, "ERTextValues": Items("string", values)}]))
+
+    def delete_dropdown(self, code_id: int, item: dict[str, Any]) -> None:
+        """dropDownItemDelete : l'élément est renvoyé tel que la liste l'a donné (DisplayOrder, ERID, ERText)."""
+        raw = item["raw"]
+        self.call("dropDownItemDelete", dropDownItem={"DisplayOrder": _int(raw.get("DisplayOrder")), "ERID": _int(raw.get("ERID")),
+                                                       "ERText": raw.get("ERText") or ""})
+
     def update_details(self, content_ids: list[int], changes: dict[str, Any]) -> list[dict[str, Any]]:
         """libraryContentDetailsUpdate : même changement pour tous les contenus. Liste vide = succès (exemple du test UI)."""
         res = self.call("libraryContentDetailsUpdate", contentIDs=Items("int", content_ids), contentChanges=soap.content_updates(changes))

@@ -422,6 +422,48 @@ def ai_export(body: IdsRequest, s: AppState = Depends(state)):
                     headers={"Content-Disposition": f'attachment; filename="Qvidian_relecture_{stamp}_{len(parts)}_parties.zip"'})
 
 
+@router.get("/xp")
+def xp_state(s: AppState = Depends(state)) -> dict[str, Any]:
+    """Merge codes d'expérience : référentiel, état des codes dans Qvidian, propositions sur les textes (lecture seule)."""
+    return _guard(service(s).xp_state)
+
+
+@router.post("/xp/referential")
+async def xp_referential(codes: UploadFile | None = File(None), years: UploadFile | None = File(None), s: AppState = Depends(state)) -> dict[str, Any]:
+    """Classeur des codes (obligatoire la première fois) et classeur des années (facultatif, fait foi) ; gardés sur le poste."""
+    svc = service(s)
+    try:
+        svc.xp_save_referential((codes.filename or "codes.xlsx", await codes.read()) if codes is not None else None,
+                                (years.filename or "annees.xlsx", await years.read()) if years is not None else None)
+    except FileNotFoundError as error:
+        raise bad_request("Déposez d'abord le classeur des merge codes.") from error
+    except Exception as error:  # noqa: BLE001 - classeur illisible
+        raise bad_request(str(error)[:300], "Feuille « Data », colonnes Nom, Merge code (Exp Industrie), Merge code (Exp Société), nombres d'années.") from error
+    return _guard(svc.xp_state)
+
+
+class XpValuesBody(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=400)
+    password: str = ""
+
+
+@router.post("/xp/values")
+def xp_values(body: XpValuesBody, s: AppState = Depends(state), user: str = Depends(current_user)) -> dict[str, Any]:
+    """Écrit la valeur du référentiel dans les merge codes choisis (mot de passe d'équipe)."""
+    return _guard(service(s).xp_write_values, body.ids, body.password, user)
+
+
+class XpTextBody(BaseModel):
+    id: int
+    keys: list[str] = Field(min_length=1, max_length=200)
+
+
+@router.post("/xp/text-plan")
+def xp_text_plan(body: XpTextBody, s: AppState = Depends(state)) -> dict[str, Any]:
+    """Prévisualise la réécriture d'un texte avec les propositions cochées ; l'écriture passe par /bulk/apply."""
+    return _guard(service(s).xp_text_plan, body.id, body.keys)
+
+
 class AgentExportBody(BaseModel):
     path: str = Field("", max_length=600)
     mode: str = Field("bundles", pattern="^(texts|bundles)$")

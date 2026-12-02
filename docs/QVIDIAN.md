@@ -391,3 +391,22 @@ SharePoint synchronisé sur le poste (QviAPI, « Agent Copilot »), que l'agent 
   quelques heures. À CONFIRMER sur votre locataire : qu'un dossier compte bien pour une seule source de l'agent.
 - L'écran donne aussi les consignes à coller dans les instructions de l'agent (citer l'identifiant, préférer le plus
   récent, respecter le niveau fonds / part, ne rien inventer).
+
+## Merge codes d'expérience (XPINDUS / XPSDG)
+
+Les années d'expérience de chaque personne sont des merge codes Qvidian : `<<XPINDUS_…>>` (industrie) et
+`<<XPSDG_…>>` (société). Leur valeur est une « Dropdown value » du code, « Auto-Evaluate » coché.
+
+| Besoin | Opération | Statut |
+|---|---|---|
+| Lister les merge codes | `mergeCodeGetList(onlyAutoEvaluate=false)` | ✅ WSDL + exemple du test UI |
+| Lire la valeur d'un code | `dropDownItemsGetList(propertyID = MergeCodeID)` | ✅ exemple du test UI |
+| Écrire une valeur | `dropDownItemsSaveList` (`ERID` = MergeCodeID, `ERTextValues`) | 🟡 forme confirmée par l'exemple ; ajout ou remplacement : à confirmer au premier essai (l'app relit puis retire les anciennes valeurs) |
+| Retirer une valeur | `dropDownItemDelete(EditReplaceItem)` | 🟡 élément renvoyé tel que la liste l'a donné ; à confirmer au premier essai |
+| Créer un merge code | aucune opération | ❌ à faire dans Qvidian (Administration › Merge Codes) |
+
+La page « Merge codes expérience » de QviAPI : 1. référentiel (classeur des codes + classeur des années, qui fait
+foi), 2. état et mise à jour des valeurs, 3. propositions sur les textes (années en dur près d'un nom, code du mauvais
+type). Les propositions sont un tri automatique à relire : moyenne d'équipe et durée d'un ancien poste ressemblent à
+une expérience. Écriture d'un texte : `ContentText` (contenu saisi dans Qvidian) ; pour un contenu Word, l'effet sur
+le fichier reste à tester sur un contenu avant toute campagne.

@@ -11,6 +11,7 @@ import { useToast } from '../../components/ui/Toast'
 import { MemoryView } from './views/MemoryView'
 import { DuplicatesView, FreshnessView, QuestionsView } from './views/WorkshopViews'
 import { AgentView } from './views/AgentView'
+import { XpCodesView } from './views/XpCodesView'
 import { texts } from '../../content/texts'
 import { api } from '../../lib/api'
 import { gsap, useGSAP } from '../../motion/gsap'
@@ -31,7 +32,7 @@ const NAV: { group: string; items: { to: string; key: string; icon: typeof Gauge
     { to: 'memoire', key: 'memoire', icon: BrainCircuit }] },
   { group: 'care', items: [{ to: 'sante', key: 'sante', icon: HeartPulse }, { to: 'fraicheur', key: 'fraicheur', icon: CalendarClock },
     { to: 'doublons', key: 'doublons', icon: Copy }, { to: 'ia', key: 'ia', icon: Bot }, { to: 'modifier', key: 'modifier', icon: PenSquare },
-    { to: 'journal', key: 'journal', icon: History }] },
+    { to: 'merge-codes-xp', key: 'xp', icon: Tags }, { to: 'journal', key: 'journal', icon: History }] },
   { group: 'system', items: [{ to: 'agent', key: 'agent', icon: Share2 }, { to: 'connexion', key: 'connexion', icon: Plug }, { to: 'api', key: 'api', icon: Cpu },
     { to: '/merge-codes', key: 'mergecodes', icon: Tags, external: true }] },
 ]
@@ -179,6 +180,7 @@ function Body() {
           <Route path="sante" element={<HealthView />} />
           <Route path="ia" element={<AiView />} />
           <Route path="agent" element={<AgentView />} />
+          <Route path="merge-codes-xp" element={<XpCodesView />} />
           <Route path="modifier" element={<EditView />} />
           <Route path="journal" element={<JournalView />} />
           <Route path="api" element={<ApiView />} />

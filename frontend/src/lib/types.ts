@@ -769,3 +769,13 @@ export interface AgentExportState {
   path: string; mode: 'texts' | 'bundles'; skill_path: string; include_expired: boolean; auto: boolean
   last: AgentExportResult | null; last_skill: AgentExportResult | null; error: string | null; instructions: string; max_bundles: number; source: string
 }
+
+/** Merge codes d'expérience (XPINDUS / XPSDG) : référentiel, état dans Qvidian, propositions sur les textes. */
+export interface XpCodeRow { person: string; team: string; kind: string; code: string; expected: string; id: number | null; current: string[]; note: string; status: 'ok' | 'update' | 'create' | 'ref' | 'orphan'; label: string }
+export interface XpTextProposal { key: string; id: number; title: string; uses: number; folder: string; inline: boolean; person: string; kind: string; confidence: string; before: string; after: string; fix: unknown | null }
+export interface XpState {
+  files: { codes: string; annees: string }; write_enabled: boolean; source: string; people: number
+  gaps: { name: string; kind: string; detail: string }[]; codes: XpCodeRow[]; codes_error: string | null; texts: XpTextProposal[]
+  journal: { at: string; user: string; results: { code?: string; person?: string; ok: boolean; before?: string[]; after?: string[]; error?: string }[] }[]
+}
+export interface XpValuesResult { written: number; failed: number; results: { id: number; code?: string; person?: string; ok: boolean; before?: string[]; after?: string[]; error?: string }[] }

@@ -1,0 +1,270 @@
+"""Merge codes d'expérience (<<XPINDUS_…>> années dans l'industrie, <<XPSDG_…>> années dans la société).
+
+Trois contrôles, à partir du référentiel de l'équipe (deux classeurs déposés dans l'app, gardés sous data/qvidian/xp/,
+jamais committés : ils portent des noms de collaborateurs) :
+1. référentiel : le classeur « codes » (Nom, Merge code Exp Industrie / Société) et, s'il est fourni, le classeur
+   « années » qui fait foi pour les nombres d'années ; rapprochement par le nom, écarts listés ;
+2. valeurs dans Qvidian : chaque code doit exister (mergeCodeGetList), être « Auto-Evaluate » et porter une seule
+   valeur, celle du référentiel (dropDownItemsGetList). L'API sait écrire une valeur (dropDownItemsSaveList) et en
+   retirer une (dropDownItemDelete) ; elle ne sait pas créer un merge code : cela se fait dans l'écran Qvidian ;
+3. textes : années écrites en dur près du nom d'une personne (à remplacer par son code), code du mauvais type, code
+   loin de sa personne. Ce sont des propositions à relire : une moyenne d'équipe ou la durée d'un ancien poste
+   ressemblent à une expérience. Rien n'est écrit sans choix explicite, prévisualisation et mot de passe.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+CODE_RE = re.compile(r"XP(?:INDUS|SDG)_\w*")
+TOKEN_RE = re.compile(r"(?:<|&lt;){1,2}(XP(?:INDUS|SDG)_\w*)(?:>|&gt;){1,2}")
+UNITS = r"ans|années|years?|anni"
+YEARS = re.compile(rf"(?<!\d)(\d{{1,2}})(\s*(?:{UNITS})\b)")
+SOC = re.compile(r"soci[ée]t[ée]|firm|company|rothschild|groupe|\bgroup\b|maison|anciennet|tenure|societ[àa]|\bjoined\b|rejoint", re.I)
+IND = re.compile(r"industrie|industry|exp[ée]rience|m[ée]tier|secteur|settore|esperienza", re.I)
+DOUBT = re.compile(r"average|moyenne|media\b|spent|pass[ée]|pendant|durant|previously|auparavant|precedente|before joining|avant de rejoindre", re.I)
+LABEL = {"indus": "Industrie", "sdg": "Société"}
+WINDOW = 220
+
+
+def _n(text: Any) -> str:
+    plain = "".join(ch for ch in unicodedata.normalize("NFKD", str(text or "")) if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", plain).strip().lower()
+
+
+def _cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _complete(code: str) -> bool:
+    return bool(code) and bool(re.fullmatch(r"XP(?:INDUS|SDG)_\w+", code))
+
+
+def _rows(path: Path) -> list[dict[str, str]]:
+    """Feuille « Data » d'un classeur de référentiel : une ligne par personne, colonnes reconnues par leur en-tête."""
+    from openpyxl import load_workbook
+
+    wb = load_workbook(path, data_only=True, read_only=True)
+    ws = wb["Data"] if "Data" in wb.sheetnames else wb[wb.sheetnames[0]]
+    rows = ws.iter_rows(values_only=True)
+    header = [_n(h) for h in next(rows, [])]
+
+    def col(*words: str) -> int | None:
+        return next((i for i, h in enumerate(header) if all(w in h for w in words)), None)
+
+    cols = {"name": col("nom"), "team": col("equipe"), "indus": col("merge", "industrie"), "sdg": col("merge", "societe"),
+            "yi": col("nombre", "experience"), "ys": col("nombre", "societe")}
+    if cols["name"] is None:
+        raise ValueError(f"{path.name} : colonne « Nom » introuvable dans la feuille « {ws.title} ».")
+    out = []
+    for r in rows:
+        if not r or cols["name"] >= len(r) or not r[cols["name"]]:
+            continue
+        out.append({k: (_cell(r[i]) if i is not None and i < len(r) else "") for k, i in cols.items()})
+    wb.close()
+    return out
+
+
+def read_referential(codes: Path, years: Path | None = None) -> dict[str, Any]:
+    """Personnes (nom, équipe, codes, années) : codes du premier classeur, années du second s'il est fourni."""
+    people = [dict(p) for p in _rows(codes)]
+    if not any(p["indus"] or p["sdg"] for p in people):
+        raise ValueError(f"{codes.name} : aucune colonne « Merge code (Exp Industrie) » / « Merge code (Exp Société) » remplie.")
+    gaps: list[dict[str, str]] = []
+    if years is not None:
+        by_name = {_n(y["name"]): y for y in _rows(years)}
+        seen = set()
+        for p in people:
+            y = by_name.get(_n(p["name"]))
+            if y is None:
+                gaps.append({"name": p["name"], "kind": "absent du classeur des années (années du classeur des codes gardées)", "detail": ""})
+                continue
+            seen.add(_n(p["name"]))
+            if (p["yi"], p["ys"]) != (y["yi"], y["ys"]):
+                gaps.append({"name": p["name"], "kind": "années différentes entre les deux classeurs (classeur des années retenu)",
+                             "detail": f"industrie {p['yi'] or '—'} → {y['yi'] or '—'} · société {p['ys'] or '—'} → {y['ys'] or '—'}"})
+            p.update(yi=y["yi"], ys=y["ys"], team=y["team"] or p["team"])
+        for key, y in by_name.items():
+            if key not in seen:
+                gaps.append({"name": y["name"], "kind": "dans le classeur des années, sans merge code", "detail": ""})
+                people.append({**y, "indus": "", "sdg": ""})
+    for p in people:
+        for k in ("indus", "sdg"):
+            if p[k] and not _complete(p[k]):
+                gaps.append({"name": p["name"], "kind": f"code {LABEL[k]} incomplet dans le référentiel", "detail": p[k]})
+    return {"people": people, "gaps": gaps}
+
+
+# ---------------------------------------------------------------------------- valeurs des codes dans Qvidian
+def check_codes(people: list[dict[str, str]], codes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Une ligne par code attendu (et par code XP de Qvidian sans personne) : état, valeur actuelle, valeur attendue."""
+    by_code = {c["code"].lower(): c for c in codes}
+    rows, used = [], set()
+    for p in people:
+        for k, years in (("indus", p["yi"]), ("sdg", p["ys"])):
+            code = p[k]
+            base = {"person": p["name"], "team": p.get("team", ""), "kind": LABEL[k], "code": code, "expected": years, "id": None,
+                    "current": [], "note": ""}
+            if not _complete(code):
+                rows.append({**base, "status": "ref", "label": "Code manquant ou incomplet dans le référentiel"})
+                continue
+            q = by_code.get(code.lower())
+            if q is None:
+                rows.append({**base, "status": "create", "label": "À créer dans Qvidian (Create merge code)"})
+                continue
+            used.add(code.lower())
+            notes = []
+            if q["code"] != code:
+                notes.append(f"écrit « {q['code']} » dans Qvidian")
+            if not q.get("auto"):
+                notes.append("« Auto-Evaluate » décoché")
+            base.update(id=q["id"], current=list(q.get("values") or []), note=" · ".join(notes))
+            if not years:
+                rows.append({**base, "status": "ref", "label": "Nombre d'années absent du référentiel"})
+            elif base["current"] == [years]:
+                rows.append({**base, "status": "ok", "label": "À jour"})
+            else:
+                rows.append({**base, "status": "update", "label": "Valeur à mettre à jour" if base["current"] else "Aucune valeur dans Qvidian"})
+    for c in codes:
+        if CODE_RE.fullmatch(c["code"]) and c["code"].lower() not in used:
+            rows.append({"person": "", "team": "", "kind": "Industrie" if "INDUS" in c["code"].upper() else "Société", "code": c["code"],
+                         "expected": "", "id": c["id"], "current": list(c.get("values") or []), "note": c.get("description") or "",
+                         "status": "orphan", "label": "Dans Qvidian, personne absente du référentiel"})
+    order = {"update": 0, "create": 1, "ref": 2, "orphan": 3, "ok": 4}
+    rows.sort(key=lambda r: (order[r["status"]], _n(r["person"]), r["kind"]))
+    return rows
+
+
+def write_value(client, code_id: int, value: str) -> dict[str, Any]:
+    """Écrit la valeur d'un code puis ne laisse qu'elle : anciennes valeurs retirées seulement une fois la nouvelle relue."""
+    before = client.dropdown_values(code_id)
+    client.save_dropdown(code_id, [value])
+    middle = client.dropdown_values(code_id)
+    if not any(v["text"] == value for v in middle):
+        return {"ok": False, "before": [v["text"] for v in before], "after": [v["text"] for v in middle],
+                "error": "la nouvelle valeur n'apparaît pas après l'écriture : rien n'a été retiré"}
+    keep = next(v for v in reversed(middle) if v["text"] == value)
+    for v in middle:
+        if v is not keep:
+            client.delete_dropdown(code_id, v)
+    after = [v["text"] for v in client.dropdown_values(code_id)]
+    return {"ok": after == [value], "before": [v["text"] for v in before], "after": after,
+            "error": "" if after == [value] else "il reste plusieurs valeurs : à vérifier dans Qvidian"}
+
+
+# ---------------------------------------------------------------------------- textes de la bibliothèque
+def _excerpt(text: str, a: int, b: int, replacement: str | None = None) -> str:
+    middle = replacement if replacement is not None else text[a:b]
+    return re.sub(r"\s+", " ", f"{text[max(0, a - 70):a]}【{middle}】{text[b:b + 50]}")
+
+
+def scan_library(contents: list[dict[str, Any]], people: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Propositions par texte actif. `fix` dit comment l'appliquer (None : à faire à la main)."""
+    owner = {p[k]: (p, k) for p in people for k in ("indus", "sdg") if _complete(p[k])}
+    out: list[dict[str, Any]] = []
+    for c in contents:
+        if not c.get("enabled", True) or c.get("expired"):
+            continue
+        t = c.get("text") or ""
+        if not t:
+            continue
+        base = {"id": c["id"], "title": (c.get("title") or "")[:120], "uses": int(c.get("times_used") or 0),
+                "folder": c.get("folder_path") or "", "inline": bool(c.get("inline_edit"))}
+
+        def add(key: str, person: str, kind: str, confidence: str, a: int, b: int, after: str | None, fix: dict | None) -> None:
+            out.append({**base, "key": f"{c['id']}:{key}", "person": person, "kind": kind, "confidence": confidence,
+                        "before": _excerpt(t, a, b), "after": _excerpt(t, a, b, after) if after is not None else "", "fix": fix})
+
+        seen_codes: dict[str, int] = {}
+        for m in TOKEN_RE.finditer(t):
+            code = m.group(1)
+            nth = seen_codes[code] = seen_codes.get(code, -1) + 1
+            if not re.fullmatch(r"<<XP\w+>>", m.group(0)):
+                add(f"c{m.start()}", "", "Chevrons abîmés autour du code", "à faire à la main", m.start(), m.end(), f"<<{code}>>", None)
+                continue
+            if code not in owner:
+                add(f"c{m.start()}", "", "Code absent du référentiel", "à trancher", m.start(), m.end(), None, None)
+                continue
+            p, k = owner[code]
+            near = t[max(0, m.start() - 60):m.end() + 60]
+            s, i = bool(SOC.search(near)), bool(IND.search(near))
+            other = "sdg" if k == "indus" else "indus"
+            if (k == "indus" and s and not i) or (k == "sdg" and i and not s):
+                good = p[other] if _complete(p[other]) else ""
+                add(f"c{m.start()}", p["name"], f"Mauvais type : code {LABEL[k]} dans une phrase {LABEL[other]}", "à vérifier", m.start(), m.end(),
+                    f"<<{good}>>" if good else None, {"type": "code", "old": code, "new": good, "nth": nth} if good else None)
+            around = _n(t[max(0, m.start() - 300):m.end() + 80])
+            if _n(p["name"].split()[-1]) not in around and _n(p["name"].split()[0]) not in around:
+                add(f"l{m.start()}", p["name"], "Code loin du nom de sa personne (mal placé ?)", "à faire à la main", m.start(), m.end(), None, None)
+
+        names = sorted(((m.start(), m.end(), p) for p in people if p["name"] for m in re.finditer(re.escape(p["name"]), t)), key=lambda x: x[0])
+        counts: dict[str, int] = {}
+        for n, (a, b, p) in enumerate(names):
+            name_nth = counts[p["name"]] = counts.get(p["name"], -1) + 1
+            end = min(b + WINDOW, names[n + 1][0] if n + 1 < len(names) else len(t))
+            for year_nth, y in enumerate(YEARS.finditer(t, b, end)):
+                near = t[max(b, y.start() - 45):y.end() + 45]
+                s, i = bool(SOC.search(near)), bool(IND.search(near))
+                value = y.group(1)
+                if not (s or i) and value not in (p["yi"], p["ys"]):
+                    continue  # « 5 ans » sans rapport avec l'expérience (horizon de placement…)
+                k = ("sdg" if s and not i else "indus" if i and not s else "sdg" if value == p["ys"] != p["yi"]
+                     else "indus" if value == p["yi"] != p["ys"] else None)
+                key = f"y{y.start()}"
+                if k is None:
+                    add(key, p["name"], "Années en dur : Industrie ou Société ?", "à trancher", y.start(), y.end(), None, None)
+                    continue
+                target, code = (p["yi"] if k == "indus" else p["ys"]), (p[k] if _complete(p[k]) else "")
+                kind = (f"Années en dur, valeur fausse ({value} au lieu de {target or '?'})" if value != target else "Années en dur, valeur juste") + f" · {LABEL[k]}"
+                confidence = "sûr" if s != i and not DOUBT.search(t[max(b, y.start() - 90):y.end() + 30]) else "à vérifier"
+                if target == "0":
+                    add(key, p["name"], kind, "à trancher", y.start(), y.end(), None, None)
+                elif not code:
+                    add(key, p["name"], kind + " · code manquant", "à trancher", y.start(), y.end(), None, None)
+                else:
+                    add(key, p["name"], kind, confidence, y.start(), y.end(), f"<<{code}>>{y.group(2)}",
+                        {"type": "years", "name": p["name"], "name_nth": name_nth, "year_nth": year_nth, "value": value, "code": code})
+    order = {"sûr": 0, "à vérifier": 1, "à trancher": 2, "à faire à la main": 3}
+    out.sort(key=lambda r: (-r["uses"], r["id"], order[r["confidence"]]))
+    return out
+
+
+def apply_fixes(raw: str, fixes: list[dict[str, Any]]) -> tuple[str, int]:
+    """Applique des corrections au texte brut (HTML ou non) ; renvoie (texte, nombre de corrections non retrouvées).
+    En HTML, un code s'écrit &lt;&lt;CODE&gt;&gt; et des balises ou espaces insécables peuvent séparer nombre et unité."""
+    html = bool(re.search(r"</(p|div|span|li|td|b|i|strong|em)>|<br\s*/?>", raw or "", re.I))
+    opening, closing = ("&lt;&lt;", "&gt;&gt;") if html else ("<<", ">>")
+    gap = r"(?:\s|&nbsp;| |<[^>]+>)*"
+    edits: list[tuple[int, int, str]] = []
+    missed = 0
+    for fix in fixes:
+        if fix["type"] == "code":
+            hits = [m for m in re.finditer(re.escape(fix["old"]) + r"(?!\w)", raw)]
+            if fix["nth"] < len(hits):
+                edits.append((hits[fix["nth"]].start(), hits[fix["nth"]].end(), fix["new"]))
+            else:
+                missed += 1
+            continue
+        names = [m for m in re.finditer(re.escape(fix["name"]).replace(r"\ ", r"(?:\s|&nbsp;|\u00a0)+"), raw)]
+        if fix["name_nth"] >= len(names):
+            missed += 1
+            continue
+        start = names[fix["name_nth"]].end()
+        years = [m for m in re.finditer(rf"(?<!\d)(\d{{1,2}})(?={gap}(?:{UNITS})\b)", raw[start:start + WINDOW * 6])]
+        hit = years[fix["year_nth"]] if fix["year_nth"] < len(years) else None
+        if hit is None or hit.group(1) != fix["value"]:
+            missed += 1
+            continue
+        edits.append((start + hit.start(1), start + hit.end(1), f"{opening}{fix['code']}{closing}"))
+    for a, b, new in sorted(set(edits), reverse=True):
+        raw = raw[:a] + new + raw[b:]
+    return raw, missed
+
+
+__all__ = ["read_referential", "check_codes", "write_value", "scan_library", "apply_fixes"]

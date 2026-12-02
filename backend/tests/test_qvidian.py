@@ -612,3 +612,83 @@ def test_agent_skill_library_is_refreshed_inside_the_skill_zips(tmp_path, demo_s
 
     with _pytest.raises(ValueError, match="disparaîtraient"):  # instantané incomplet : on ne vide pas le skill
         export(changed[:5], folder, "demo", mode="skill", today="2026-12-01")
+
+
+def _xp_books(tmp_path):
+    from openpyxl import Workbook
+
+    codes = Workbook()
+    ws = codes.active
+    ws.title = "Data"
+    ws.append(["Nom", "Merge code (Exp Industrie)", "Merge code (Exp Société)", "Equipe", "Fonction", "Fonction détaillee", "Titre ",
+               "Date d'entrée dans l'industrie", "Nombre d'années d'expérience", "Date d'entrée dans la société", "Nombre d'années dans la société"])
+    ws.append(["Viviane Lac", "XPINDUS_VLac", "XPSDG_VLac", "Actions fictives", "Gérant", None, "Gérante", 2005, 21, 2017, 9])
+    ws.append(["Merlin Enchanteur", "XPINDUS_MEnchanteur", "XPSDG_MEnchanteur", "Actions fictives", "Gérant", None, "Gérant", 2011, 14, 2020, 6])
+    ws.append(["Nouvelle Arrivée", "XPINDUS_NArrivee", "XPSDG_", "Actions fictives", "Analyste", None, "Analyste", 2024, 2, 2026, 0])
+    years = Workbook()
+    wy = years.active
+    wy.title = "Data"
+    wy.append(["Nom", "Equipe", "Fonction", "Fonction détaillee", "Titre ", "Date d'entrée dans l'industrie", "Nombre d'années d'expérience",
+               "Date d'entrée dans la société", "Nombre d'années dans la société"])
+    wy.append(["Viviane Lac", "Actions fictives", "Gérant", None, "Gérante", 2004, 22, 2017, 9])
+    wy.append(["Merlin Enchanteur", "Actions fictives", "Gérant", None, "Gérant", 2011, 15, 2020, 6])
+    a, b = tmp_path / "codes.xlsx", tmp_path / "annees.xlsx"
+    codes.save(a)
+    years.save(b)
+    return a, b
+
+
+def test_xp_merge_codes_referential_values_and_texts(tmp_path):
+    """Merge codes d'expérience : années du second classeur, état des codes dans Qvidian, écriture d'une valeur qui ne
+    laisse qu'elle, propositions sur les textes appliquées au texte brut (HTML compris)."""
+    from merlin.qvidian import xpcodes
+
+    a, b = _xp_books(tmp_path)
+    ref = xpcodes.read_referential(a, b)
+    people = {p["name"]: p for p in ref["people"]}
+    assert people["Viviane Lac"]["yi"] == "22" and people["Merlin Enchanteur"]["yi"] == "15"  # le classeur des années fait foi
+    kinds = " | ".join(g["kind"] for g in ref["gaps"])
+    assert "années différentes" in kinds and "absent du classeur des années" in kinds and "incomplet" in kinds
+
+    demo = DemoQvidian()
+    rows = {r["code"]: r for r in xpcodes.check_codes(ref["people"], demo.merge_codes())}
+    assert rows["XPINDUS_VLac"]["status"] == "update" and rows["XPINDUS_VLac"]["current"] == ["21"] and rows["XPINDUS_VLac"]["expected"] == "22"
+    assert rows["XPSDG_VLac"]["status"] == "ok"
+    assert rows["XPINDUS_MEnchanteur"]["status"] == "update"  # deux valeurs : une seule attendue
+    assert rows["XPSDG_MEnchanteur"]["status"] == "update" and "Auto-Evaluate" in rows["XPSDG_MEnchanteur"]["note"]
+    assert rows["XPINDUS_NArrivee"]["status"] == "create" and rows["XPINDUS_APartie"]["status"] == "orphan"
+    assert "client" not in rows  # les autres merge codes de Qvidian ne sont pas concernés
+
+    out = xpcodes.write_value(demo, 300, "22")
+    assert out == {"ok": True, "before": ["21"], "after": ["22"], "error": ""}
+    assert xpcodes.write_value(demo, 302, "15")["after"] == ["15"]
+
+    text = ("Le fonds est géré par Viviane Lac. Elle dispose de 20 ans d'expérience dans l'industrie et de 9 ans au sein de la société. "
+            "Merlin Enchanteur compte <<XPINDUS_MEnchanteur>> ans au sein de la société de gestion. L'horizon conseillé est de 5 ans.")
+    props = xpcodes.scan_library([{"id": 1, "title": "Équipe", "text": text, "raw_text": text, "enabled": True, "times_used": 3, "inline_edit": True}],
+                                 ref["people"])
+    by_kind = {p["kind"]: p for p in props}
+    wrong = next(p for p in props if "valeur fausse (20 au lieu de 22)" in p["kind"])
+    right = next(p for p in props if p["kind"] == "Années en dur, valeur juste · Société")
+    swapped = next(p for p in props if p["kind"].startswith("Mauvais type"))
+    assert "【<<XPINDUS_VLac>> ans】" in wrong["after"] and len(props) == 3, by_kind.keys()  # « 5 ans » d'horizon ignoré
+    fixed, missed = xpcodes.apply_fixes(text, [wrong["fix"], right["fix"], swapped["fix"]])
+    assert missed == 0 and "dispose de <<XPINDUS_VLac>> ans d'expérience" in fixed and "de <<XPSDG_VLac>> ans au sein" in fixed
+    assert "compte <<XPSDG_MEnchanteur>> ans" in fixed and "5 ans" in fixed
+
+    html = "<p>Le fonds est géré par <b>Viviane&nbsp;Lac</b>. Elle dispose de 20&nbsp;ans d'expérience dans l'industrie.</p>"
+    fixed_html, missed = xpcodes.apply_fixes(html, [wrong["fix"]])
+    assert missed == 0 and "dispose de &lt;&lt;XPINDUS_VLac&gt;&gt;&nbsp;ans" in fixed_html
+
+
+def test_xp_api_needs_password_to_write_values(client, tmp_path):
+    a, b = _xp_books(tmp_path)
+    assert client.get("/api/qvidian/xp").json()["people"] in (0, 3)
+    with a.open("rb") as fa, b.open("rb") as fb:
+        state = client.post("/api/qvidian/xp/referential", files={"codes": ("codes.xlsx", fa.read()), "years": ("annees.xlsx", fb.read())}).json()
+    assert state["people"] == 3 and state["codes_error"] is None
+    target = next(r for r in state["codes"] if r["code"] == "XPINDUS_VLac")
+    assert target["status"] == "update"
+    assert client.post("/api/qvidian/xp/values", json={"ids": [target["id"]], "password": "faux"}).status_code >= 400
+    again = next(r for r in client.get("/api/qvidian/xp").json()["codes"] if r["code"] == "XPINDUS_VLac")
+    assert again["current"] == ["21"]  # rien n'a été écrit sans le mot de passe

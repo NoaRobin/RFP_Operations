@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import QvidianSettings
+from . import xpcodes
 from .ai import FindingStore
 from .agent_export import AgentExportConfig, export as agent_export
 from .audit import audit
@@ -530,6 +531,94 @@ class QvidianService:
                 "credentials_from": (self._creds() or {}).get("from", ""), "remembered": self.credentials.public(), "connect_error": self.connect_error, "last_sso_error": self.last_sso_error, "sso_suffix": bool(self.settings.subscriber_suffix), "credentials": bool(self._creds()),
                 "write_enabled": self.guard.configured, "locked": self.guard.locked, "snapshot": meta, "sync": self.sync_state,
                 "half_life_days": self.settings.half_life_days, "extended_fields": getattr(self.real, "extended_fields", True)}
+
+    # ------------------------------------------------------------------ merge codes d'expérience (XPINDUS / XPSDG)
+    @property
+    def _xp_dir(self) -> Path:
+        folder = self.root / "xp"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def xp_save_referential(self, codes: tuple[str, bytes] | None, years: tuple[str, bytes] | None) -> None:
+        for kind, upload in (("codes", codes), ("annees", years)):
+            if upload is not None:
+                (self._xp_dir / f"{kind}.xlsx").write_bytes(upload[1])
+                (self._xp_dir / f"{kind}.txt").write_text(upload[0], encoding="utf-8")
+        xpcodes.read_referential(self._xp_dir / "codes.xlsx", self._xp_years())  # lève une erreur lisible si illisible
+
+    def _xp_years(self) -> Path | None:
+        path = self._xp_dir / "annees.xlsx"
+        return path if path.exists() else None
+
+    def xp_state(self) -> dict[str, Any]:
+        """Référentiel, état des codes dans Qvidian, propositions sur les textes. Lecture seule."""
+        names = {k: (self._xp_dir / f"{k}.txt").read_text(encoding="utf-8") if (self._xp_dir / f"{k}.txt").exists() else ""
+                 for k in ("codes", "annees")}
+        out: dict[str, Any] = {"files": names, "write_enabled": self.guard.configured, "source": self.mode, "people": 0, "gaps": [],
+                               "codes": [], "codes_error": None, "texts": [], "journal": self._xp_journal()[-20:][::-1]}
+        if not (self._xp_dir / "codes.xlsx").exists():
+            return out
+        try:
+            ref = xpcodes.read_referential(self._xp_dir / "codes.xlsx", self._xp_years())
+        except Exception as error:  # noqa: BLE001 - classeur illisible : dit à l'écran
+            out["codes_error"] = str(error)[:300]
+            return out
+        out.update(people=len(ref["people"]), gaps=ref["gaps"])
+        try:
+            listed = [c for c in self.client().merge_codes() if xpcodes.CODE_RE.fullmatch(c["code"])]
+            for c in listed:  # la liste ne donne pas toujours les valeurs : lues code par code
+                if not c["values"]:
+                    c["values"] = [v["text"] for v in self.client().dropdown_values(c["id"])]
+            out["codes"] = xpcodes.check_codes(ref["people"], listed)
+        except QvidianError as error:
+            out["codes_error"] = f"{error.message} {error.hint or ''}".strip()
+        except Exception as error:  # noqa: BLE001
+            out["codes_error"] = str(error)[:300] or type(error).__name__
+        out["texts"] = xpcodes.scan_library(self.snapshot().all(), ref["people"])
+        return out
+
+    def _xp_journal(self) -> list[dict[str, Any]]:
+        import json as _json
+
+        path = self._xp_dir / "journal.jsonl"
+        if not path.exists():
+            return []
+        return [_json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def xp_write_values(self, code_ids: list[int], password: str, user: str) -> dict[str, Any]:
+        """Écrit dans Qvidian la valeur du référentiel pour les codes choisis (jamais relancé ; journal avant / après)."""
+        import json as _json
+        from datetime import datetime as _dt
+
+        self.guard.verify(password)
+        rows = {r["id"]: r for r in self.xp_state()["codes"] if r["id"] is not None and r["status"] == "update" and r["expected"]}
+        client, results = self.client(), []
+        for code_id in code_ids:
+            row = rows.get(code_id)
+            if row is None:
+                results.append({"id": code_id, "ok": False, "error": "code déjà à jour ou inconnu du référentiel"})
+                continue
+            try:
+                res = xpcodes.write_value(client, code_id, row["expected"])
+            except QvidianError as error:
+                res = {"ok": False, "before": row["current"], "after": [], "error": error.message}
+            results.append({"id": code_id, "code": row["code"], "person": row["person"], **res})
+        with (self._xp_dir / "journal.jsonl").open("a", encoding="utf-8") as f:
+            f.write(_json.dumps({"at": _dt.now().isoformat(timespec="seconds"), "user": user, "source": self.mode, "results": results},
+                                ensure_ascii=False) + "\n")
+        return {"written": sum(r["ok"] for r in results), "failed": sum(not r["ok"] for r in results), "results": results}
+
+    def xp_text_plan(self, content_id: int, keys: list[str]) -> dict[str, Any]:
+        """Prévisualisation de la réécriture d'un texte avec les propositions choisies (écriture par « Appliquer » habituel)."""
+        chosen = [t for t in self.xp_state()["texts"] if t["id"] == content_id and t["key"] in set(keys) and t["fix"]]
+        if not chosen:
+            raise QvidianError("qvidian", "Aucune correction applicable choisie pour ce texte.")
+        content = self.snapshot().many([content_id])[0]
+        raw = content.get("raw_text") or content.get("text") or ""
+        text, missed = xpcodes.apply_fixes(raw, [t["fix"] for t in chosen])
+        if text == raw:
+            raise QvidianError("qvidian", "Les passages n'ont pas été retrouvés dans le texte d'origine : correction à faire à la main.")
+        return {**self.plan([content_id], "set_text", {"text": text}).public(), "missed": missed}
 
     # ------------------------------------------------------------------ écritures (mot de passe)
     def plan(self, ids: list[int], action: str, params: dict[str, Any]) -> Plan:

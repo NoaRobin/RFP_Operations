@@ -1,6 +1,6 @@
 import { getUserName } from './storage'
 import { texts } from '../content/texts'
-import type { AgentExportState,
+import type { AgentExportState, XpState, XpValuesResult,
   CopilotAnswers,
   CopilotPrompt,
   FundShopAvailable,
@@ -152,6 +152,15 @@ export const api = {
     scanModels: (folder = '') => request<{ installed: { model: string; file: string }[]; ignored: string[]; ready: string[]; folder: string; looked_at: number; engine: QvidianEngineStatus }>('/qvidian/engine/models/scan', json({ folder })),
     memory: () => request<QvidianMemory>('/qvidian/memory'),
     agentExport: () => request<AgentExportState>('/qvidian/agent-export'),
+    xp: () => request<XpState>('/qvidian/xp'),
+    xpReferential: (codes: File | null, years: File | null) => {
+      const form = new FormData()
+      if (codes) form.append('codes', codes)
+      if (years) form.append('years', years)
+      return request<XpState>('/qvidian/xp/referential', { method: 'POST', body: form })
+    },
+    xpValues: (ids: number[], password: string) => request<XpValuesResult>('/qvidian/xp/values', json({ ids, password })),
+    xpTextPlan: (id: number, keys: string[]) => request<QvidianPlan & { missed: number }>('/qvidian/xp/text-plan', json({ id, keys })),
     agentExportRun: (body: { path: string; mode: string; skill_path: string; include_expired: boolean; auto: boolean; run?: boolean }) =>
       request<AgentExportState>('/qvidian/agent-export', json(body)),
     freshness: () => request<QvidianFreshness>('/qvidian/freshness'),

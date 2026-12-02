@@ -143,6 +143,32 @@ class DemoQvidian:
         self.cache = TtlCache(0)
         self.delta_supported = True
 
+    # merge codes d'expérience fictifs : une valeur à jour, une périmée, un code en double valeur, un orphelin
+    def _mc(self) -> dict[int, dict[str, Any]]:
+        if not hasattr(self, "_merge_codes"):
+            self._merge_codes = {
+                300: {"code": "XPINDUS_VLac", "description": "Expérience dans l'industrie de Viviane Lac", "auto": True, "values": ["21"]},
+                301: {"code": "XPSDG_VLac", "description": "Expérience au sein de la société de Viviane Lac", "auto": True, "values": ["9"]},
+                302: {"code": "XPINDUS_MEnchanteur", "description": "Expérience dans l'industrie de Merlin Enchanteur", "auto": True, "values": ["14", "15"]},
+                303: {"code": "XPSDG_MEnchanteur", "description": "Expérience au sein de la société de Merlin Enchanteur", "auto": False, "values": []},
+                304: {"code": "XPINDUS_APartie", "description": "Expérience dans l'industrie d'une personne partie", "auto": True, "values": ["30"]},
+                2: {"code": "client", "description": "Legal name", "auto": False, "values": []},
+            }
+        return self._merge_codes
+
+    def merge_codes(self) -> list[dict[str, Any]]:
+        return [{"id": i, "code": c["code"], "description": c["description"], "auto": c["auto"], "editable": False, "values": list(c["values"]),
+                 "has_dropdown": bool(c["values"]), "value": ""} for i, c in self._mc().items()]
+
+    def dropdown_values(self, code_id: int) -> list[dict[str, Any]]:
+        return [{"text": v, "raw": {"DisplayOrder": n, "ERID": code_id, "ERText": v}} for n, v in enumerate(self._mc()[code_id]["values"])]
+
+    def save_dropdown(self, code_id: int, values: list[str]) -> None:  # comme le vrai : les valeurs s'ajoutent
+        self._mc()[code_id]["values"].extend(v for v in values if v not in self._mc()[code_id]["values"])
+
+    def delete_dropdown(self, code_id: int, item: dict[str, Any]) -> None:
+        self._mc()[code_id]["values"].remove(item["text"])
+
     def configure(self, cache_seconds: int = 300, calls_per_second: float = 8.0) -> "DemoQvidian":
         return self
 
